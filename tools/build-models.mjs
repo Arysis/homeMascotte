@@ -209,6 +209,10 @@ function livingRoom() {
     add(shelf, box(0.075, 0.32 + (i % 3) * 0.05, 0.26, 0.012), mat(k), [-0.5 + i * 0.085, 0.9 + (i % 3) * 0.025, 0]));
   add(shelf, tube(0.1, 0.07, 0.26), mat("#fff3df"), [0.35, 0.87, 0]);
   add(shelf, ball(0.17), mat("#57b374"), [0.35, 1.12, 0], [0, 0, 0], [1, 0.9, 1]);
+  node(root, "spot_sit", [-1.15, 0.67, -0.86]);
+  node(root, "spot_window", [0.05, 0, -1.1]);
+  node(root, "spot_1", [-0.95, 0, 0.75]);
+  node(root, "spot_2", [1.35, 0, 0.15]);
   picture(root, 2.05, 2.15, 0.85, 0.65, "#ffe3b8", [[-0.12, -0.05, 0.2, "#f0674a"], [0.16, 0.08, 0.14, "#2f8f94"]]);
   plant(root, -2.55, 0.75, "#fff3df", 1.05);
   lamp(root, "#ffd166");
@@ -234,6 +238,11 @@ function bedroom() {
   add(stand, box(0.34, 0.06, 0.24, 0.015), mat("#3f7fb0"), [-0.1, 0.72, 0.02], [0, 0.3, 0]);
   add(stand, box(0.3, 0.05, 0.22, 0.015), mat("#ffd166"), [-0.09, 0.775, 0.02], [0, -0.1, 0]);
   add(stand, tube(0.09, 0.09, 0.05), mat("#fff3ea"), [0.24, 0.8, 0.02], [Math.PI / 2, 0, 0]);
+  node(root, "spot_sleep", [-1.3, 0.66, 0.2]);
+  node(root, "spot_sit", [-1.25, 0.66, 0.5]);
+  node(root, "spot_window", [0.1, 0, -1.2]);
+  node(root, "spot_1", [-0.6, 0, 0.95]);
+  node(root, "spot_2", [1.3, 0, 0.3]);
   windowPane(root, 0.0, 2.35, 1.1, 1.2, "#ffe9e0", "#f7c6b8");
   picture(root, 1.75, 2.2, 0.6, 0.75, "#ffe9d6", [[0, 0.08, 0.19, "#ffd166"], [0, -0.26, 0.1, "#a4577a"]]);
   plant(root, 2.45, -1.2, "#ffd7cf", 0.95);
@@ -246,6 +255,10 @@ function neutral() {
   add(root, tube(1.3, 1.3, 0.03, 48), mat("#fff1da"), [0.1, 0.016, 0.35]);
   windowPane(root, -1.35, 2.35, 1.25, 1.25, "#fff6e6");
   plant(root, -2.35, -0.95, "#e0684b", 1.25);
+  node(root, "spot_sit", [1.9, 0.6, -0.9]);
+  node(root, "spot_window", [-1.2, 0, -1.2]);
+  node(root, "spot_1", [-0.95, 0, 0.6]);
+  node(root, "spot_2", [1.25, 0, 0.4]);
   add(root, box(0.9, 0.46, 0.9, 0.12), mat("#3c8f9b"), [2, 0.24, -0.95]);
   add(root, box(0.82, 0.16, 0.82, 0.075), mat("#59aab5"), [2, 0.52, -0.95]);
   picture(root, 1.75, 2.15, 0.8, 0.8, "#fff1da", [[0, -0.02, 0.25, "#e0684b"]]);

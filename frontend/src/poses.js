@@ -56,6 +56,51 @@ export const POSES = {
     arm_l: { r: [0, 0, 0.7] },
     mouth: { s: [0.75, -0.75, 1] },
   }),
+  look: (t) => ({
+    body: { r: [0.02, wave(t, 1.5) * 0.65, 0] },
+    eye_l: { p: [wave(t, 1.5) * 0.012, 0, 0] },
+    eye_r: { p: [wave(t, 1.5) * 0.012, 0, 0] },
+  }),
+  gaze: (t) => ({
+    body: { r: [-0.16, 0, wave(t, 1.1) * 0.05], s: [0.99, 1.02, 0.99] },
+    arm_l: { r: [0, 0, 0.1] },
+    arm_r: { r: [0, 0, -0.1] },
+  }),
+  hello: (t) => ({
+    body: { r: [0.04, 0, -0.08] },
+    arm_l: { r: [0, 0, 2.35 + wave(t, 10) * 0.35] },
+    arm_r: { r: [0, 0, -0.1] },
+  }),
+  dance: (t) => ({
+    root: { p: [0, Math.abs(wave(t, 6)) * 0.07, 0] },
+    body: { r: [0, wave(t, 3) * 0.4, wave(t, 6) * 0.17], s: [1, 1 + wave(t, 12) * 0.035, 1] },
+    arm_l: { r: [0, 0, 1.3 + wave(t, 6) * 0.8] },
+    arm_r: { r: [0, 0, -1.3 + wave(t, 6) * 0.8] },
+    leg_l: { r: [Math.max(0, wave(t, 6)) * -0.7, 0, 0] },
+    leg_r: { r: [Math.max(0, -wave(t, 6)) * -0.7, 0, 0] },
+  }),
+  stretch: (t) => ({
+    body: { r: [-0.14, 0, wave(t, 2) * 0.04], s: [0.95, 1.1, 0.95] },
+    arm_l: { r: [0, 0, 2.6] },
+    arm_r: { r: [0, 0, -2.6] },
+    eye_l: { s: [1.1, 0.12, 1] },
+    eye_r: { s: [1.1, 0.12, 1] },
+  }),
+  sit: (t) => ({
+    root: { p: [0, -0.09, 0] },
+    body: { r: [-0.05, wave(t, 0.8) * 0.15, wave(t, 1.3) * 0.02], s: [1.01, 0.985 + wave(t, 2) * 0.01, 1.01] },
+    leg_l: { r: [-1.35 + wave(t, 3) * 0.2, 0, 0], p: [0, 0, 0.12] },
+    leg_r: { r: [-1.35 - wave(t, 3) * 0.2, 0, 0], p: [0, 0, 0.12] },
+  }),
+  sleep: (t) => ({
+    root: { p: [0, -0.09, 0] },
+    body: { r: [0.13 + wave(t, 1.1) * 0.02, 0, 0.12], s: [1.04 + wave(t, 1.1) * 0.012, 0.93 + wave(t, 1.1) * 0.025, 1.04] },
+    leg_l: { r: [-1.35, 0, 0], p: [0, 0, 0.12] },
+    leg_r: { r: [-1.35, 0, 0], p: [0, 0, 0.12] },
+    eye_l: { s: [1.15, 0.1, 1] },
+    eye_r: { s: [1.15, 0.1, 1] },
+    mouth: { s: [0.6, 0.6, 1] },
+  }),
   walk: (t) => ({
     root: { p: [0, Math.abs(wave(t, 11)) * 0.045, 0] },
     body: { r: [0.1, 0, wave(t, 11) * 0.07] },
@@ -73,6 +118,7 @@ export const MOOD_POSE = {
   act: "idle",
   talk: "talk",
   doubt: "doubt",
+  sleep: "sleep",
 };
 
 // Parts the poses may move. "root" is the whole mascot.

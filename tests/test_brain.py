@@ -238,3 +238,78 @@ async def test_entities(hass, house):
 def test_room_guess(name, room):
     """Rooms are guessed from names."""
     assert room_for(name) == room
+
+
+async def later(hass, seconds):
+    """Let time pass for the timers."""
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+def forget(hass, seconds=3600):
+    """Pretend nobody has spoken to the mascot for a while."""
+    brain = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
+    brain._last_attention -= seconds
+    return brain
+
+
+async def test_wanders_only_between_open_screens(hass, house, screen):
+    """It walks on its own, towards rooms that someone can see."""
+    salon, chambre = await house()
+    one, _ = await screen(salon)
+    brain = forget(hass)
+    await later(hass, 100)
+    assert brain.area_id == salon  # nowhere else to go
+
+    two, _ = await screen(chambre)
+    await later(hass, 200)
+    assert brain.area_id == chambre
+    scene = (await two.event())["scene"]
+    assert (scene["from"], scene["area_id"], scene["rush"]) == (salon, chambre, False)
+    assert (await one.event())["scene"] == scene
+
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.mascotte_promenade"}, blocking=True
+    )
+    await later(hass, 300)
+    assert brain.area_id == chambre
+
+
+async def test_stays_after_a_request(hass, house, screen):
+    """It does not walk away from someone who has just spoken."""
+    salon, chambre = await house()
+    one, _ = await screen(salon)
+    await screen(chambre)
+    brain = forget(hass)
+    await one.call(type=f"{DOMAIN}/call", area_id=salon)
+    await later(hass, 100)
+    assert brain.area_id == salon
+
+
+async def test_joins_the_screen_that_is_left(hass, house, screen):
+    """Closing its screen sends it to another one, not into the void."""
+    salon, chambre = await house()
+    one, _ = await screen(salon)
+    await screen(chambre)
+    brain = forget(hass, 0)
+    await one.client.close()
+    await hass.async_block_till_done()
+    assert brain.area_id == salon
+    await later(hass, 5)
+    assert brain.area_id == chambre
+
+
+async def test_sleeps_in_the_dark_and_wakes_with_the_light(hass, house, screen):
+    """Night, light off, nobody around: it sleeps."""
+    salon, _ = await house()
+    await screen(salon)
+    hass.states.async_set("sun.sun", "below_horizon")
+    await hass.async_block_till_done()
+    brain = forget(hass)
+    await later(hass, 100)
+    assert brain.mood == "sleep"
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": LAMP}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert brain.mood == "idle"

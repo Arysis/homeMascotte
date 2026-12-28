@@ -3,7 +3,7 @@
 from enum import StrEnum
 
 DOMAIN = "home_mascotte"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 URL_BASE = f"/{DOMAIN}"
 URL_USER = f"/{DOMAIN}_user"
@@ -13,6 +13,12 @@ SIGNAL_SCENE = f"{DOMAIN}_scene"
 
 # How long a light may take to confirm before the cord "breaks".
 CONFIRM_TIMEOUT = 3.0
+
+# Its own life. All in seconds.
+WANDER_DELAY = (30.0, 90.0)
+WANDER_QUIET = 25.0  # stays near people after a request
+SLEEP_AFTER = 600.0
+LOST_DELAY = 4.0  # a page being reloaded comes back sooner than that
 
 
 class Mood(StrEnum):
@@ -24,6 +30,7 @@ class Mood(StrEnum):
     ACT = "act"
     TALK = "talk"
     DOUBT = "doubt"
+    SLEEP = "sleep"
 
 
 class Step(StrEnum):

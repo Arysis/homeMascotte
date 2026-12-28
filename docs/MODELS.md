@@ -41,6 +41,9 @@ camera looks from the front, slightly from the right.
 | `anchor_mascot` | empty node | Where the mascot stands |
 | `anchor_cord` | empty node | Where the top of the cord is tied |
 | `anchor_lamp` | empty node | Where the light comes from |
+| `spot_sit`, `spot_sleep` | empty node | Where it sits or sleeps, on top of the seat or bed |
+| `spot_window` | empty node | Where it stands to look at the node named `window` |
+| `spot_1`, `spot_2`… | empty node | Where it likes to stroll |
 | `lamp…` | material | Shines when a light of the area is on |
 | `sky…` | material | Turns dark at night |
 

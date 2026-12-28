@@ -94,6 +94,7 @@ def ws_call(
     {
         vol.Required("type"): f"{DOMAIN}/choose",
         vol.Optional("mascot"): str,
+        vol.Optional("wander"): bool,
         vol.Inclusive("area_id", "room"): str,
         vol.Inclusive("room", "room"): str,
     }
@@ -107,7 +108,10 @@ def ws_choose(
     if (brain := _brain(hass, connection, msg)) is None:
         return
     try:
-        brain.async_choose(msg.get("mascot"), msg.get("area_id"), msg.get("room"))
+        if "wander" in msg:
+            brain.async_set_wander(msg["wander"])
+        if "mascot" in msg or "area_id" in msg:
+            brain.async_choose(msg.get("mascot"), msg.get("area_id"), msg.get("room"))
     except ValueError as err:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
         return

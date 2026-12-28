@@ -5,6 +5,7 @@ import {
   Quaternion, Scene, SphereGeometry, TubeGeometry, Vector3, WebGLRenderer,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { Life } from "./life.js";
 import { MOOD_POSE, PARTS, POSES } from "./poses.js";
 
 const loader = new GLTFLoader();
@@ -37,6 +38,11 @@ const GRAB = 0.2;
 const PULL = 0.16;
 const RELEASE = 0.22;
 const HAPPY = 1.1;
+
+// Units per second.
+const STROLL = 1.15;
+const TRIP = 2.6;
+const RUN = 7;
 
 export class Player {
   constructor(canvas, { compact = false } = {}) {
@@ -87,6 +93,9 @@ export class Player {
     this.anchor = { mascot: V(0, 0, 0.35), cord: V(0.52, 2.07, 0.45), lamp: V(0.52, 2, 0.45) };
     this.frames = { count: 0, since: 0 };
     this.visible = true;
+    this.place = this.anchor.mascot.clone();
+    this.places = [];
+    this.life = new Life(this);
   }
 
   start() {
@@ -201,6 +210,14 @@ export class Player {
     this.anchor.cord = at("anchor_cord", this.anchor.mascot.clone().add(V(0.52, 2.07, 0.1)));
     this.anchor.lamp = at("anchor_lamp", this.anchor.cord);
     this.bulb.position.copy(this.anchor.lamp);
+    this.places = [];
+    room.traverse((o) => {
+      if (o.name.startsWith("spot_")) this.places.push({ name: o.name, at: o.getWorldPosition(V()) });
+    });
+    if (!this.places.length)
+      this.places = [-0.9, 0.95].map((x, i) => ({ name: `spot_${i + 1}`, at: this.home().add(V(x, 0, 0.2)) }));
+    if (!this.walk) this.place.copy(this.home());
+    this.life.rest();
     this.resize();
   }
 
@@ -244,9 +261,11 @@ export class Player {
       if (first || still()) {
         this.actor.visible = present;
         this.walk = null;
-        this.actor.position.copy(this.home());
-      } else this.travel(present);
+        this.place.copy(this.home());
+      } else this.travel(present, scene);
+      this.life.rest();
     }
+    if (scene.mood !== this.mood) this.life.rest();
     this.mood = scene.mood;
     if (!present) {
       this.action = null;
@@ -264,11 +283,48 @@ export class Player {
     return this.anchor.mascot.clone();
   }
 
-  travel(coming) {
-    const side = coming ? -this.edge : this.edge;
-    if (coming) this.actor.position.copy(this.home()).setX(this.home().x + side);
-    this.actor.visible = true;
-    this.walk = { coming, to: coming ? this.home() : this.home().setX(this.home().x + side) };
+  // Places of the room that this screen can show.
+  spots() {
+    return this.places.filter(({ at }) => {
+      const side = (x) => Math.abs(at.clone().add(V(x, 0.5, 0)).project(this.camera).x) < 1;
+      return side(-0.4) && side(0.4) && at.distanceTo(this.place) > 0.3;
+    });
+  }
+
+  // Direction of the window, seen from a place.
+  towardsWindow(from) {
+    const pane = this.room?.getObjectByName("window")?.getWorldPosition(V());
+    return pane ? Math.atan2(pane.x - from.x, pane.z - from.z) : Math.PI;
+  }
+
+  // Someone is typing: come closer and listen.
+  attend(attentive) {
+    if (attentive !== this.attentive) this.life.rest();
+    this.attentive = attentive;
+  }
+
+  get busy() {
+    return Boolean(this.action || this.attentive || this.mood !== "idle");
+  }
+
+  go(to, { speed = STROLL, then, delay = 0, leaving = false, trip = false } = {}) {
+    this.walk = { from: this.place.clone(), to: to.clone(), speed, then, delay, leaving, trip, done: 0 };
+  }
+
+  // Leave by one side, come in by the other: the order of the rooms is kept.
+  travel(coming, { rush, side = 1 }) {
+    const speed = rush ? RUN : TRIP;
+    const out = (sign) => this.home().add(V(sign * this.edge, 0, 0));
+    if (coming) {
+      this.place.copy(out(-side));
+      this.actor.visible = false;
+      // Wait until it has left the other screen: there is only one mascot.
+      this.go(this.home(), { speed, trip: true, delay: this.exitTime(rush) });
+    } else this.go(out(side), { speed, trip: true, leaving: true });
+  }
+
+  exitTime(rush) {
+    return rush ? 0.45 : 1.5;
   }
 
   // One image
@@ -285,17 +341,48 @@ export class Player {
 
   moveActor(dt) {
     let heading = 0;
-    if (this.walk) {
-      const gap = this.walk.to.x - this.actor.position.x;
-      const stride = 3.4 * dt;
-      heading = Math.sign(gap) * 1.15;
-      if (Math.abs(gap) <= stride) {
-        this.actor.position.copy(this.walk.to);
-        this.actor.visible = this.walk.coming;
-        this.walk = null;
-      } else this.actor.position.x += Math.sign(gap) * stride;
+    if (this.present && !this.walk?.trip) {
+      const far = this.place.distanceTo(this.home()) > 0.02;
+      if (this.mood === "sleep") {
+        const bed = this.spots().find((s) => s.name === "spot_sleep");
+        if (bed && !this.walk && this.life.pose !== "sleep")
+          this.go(bed.at, { then: () => (this.life.pose = "sleep") });
+      } else if (this.busy && far && !this.walk?.back) {
+        this.go(this.home(), { speed: RUN });
+        this.walk.back = true;
+      } else if (!this.busy && !still()) this.life.update(dt);
     }
-    this.actor.rotation.y = damp(this.actor.rotation.y, heading, 12, dt);
+    const w = this.walk;
+    if (w) {
+      if (w.delay > 0) w.delay -= dt;
+      else {
+        this.actor.visible = true;
+        const path = w.to.clone().sub(w.from).setY(0);
+        const length = path.length();
+        // An exit must be over before the other screen lets it in.
+        const speed = w.leaving ? Math.max(w.speed, length / (w.speed === RUN ? 0.4 : 1.4)) : w.speed;
+        w.done = Math.min(length, w.done + speed * dt);
+        const along = length ? w.done / length : 1;
+        this.place.lerpVectors(w.from, w.to, along);
+        // Hop on or off furniture at the end or at the start of the way.
+        const rise = w.to.y - w.from.y;
+        if (Math.abs(rise) > 0.05) {
+          const hop = Math.min(0.85, length);
+          const k = Math.min(1, Math.max(0, (rise > 0 ? w.done - (length - hop) : w.done) / (hop || 1)));
+          this.place.y = w.from.y + rise * k * k * (3 - 2 * k) + Math.sin(k * Math.PI) * 0.35;
+        }
+        heading = Math.atan2(path.x, path.z);
+        if (w.done >= length) {
+          this.place.copy(w.to);
+          if (w.leaving) this.actor.visible = false;
+          this.walk = null;
+          w.then?.();
+        }
+      }
+    } else if (!this.busy) heading = this.life.facing ?? 0;
+    // Turn the short way round.
+    const turn = Math.atan2(Math.sin(heading - this.actor.rotation.y), Math.cos(heading - this.actor.rotation.y));
+    this.actor.rotation.y += turn * (1 - Math.exp(-11 * dt));
   }
 
   playAction(dt) {
@@ -329,7 +416,9 @@ export class Player {
     if (step === "pull" || step === "tug") return "pull";
     if (step === "release" || step === "happy") return "happy";
     if (step === "broken") return "doubt";
-    return MOOD_POSE[this.mood] ?? "idle";
+    if (this.mood !== "idle") return MOOD_POSE[this.mood] ?? "idle";
+    if (this.attentive) return "listen";
+    return this.life.pose ?? "idle";
   }
 
   pose(dt) {
@@ -355,9 +444,10 @@ export class Player {
       node.quaternion.premultiply(part.q);
       node.scale.set(part.s.x * o.s[0], part.s.y * o.s[1], part.s.z * o.s[2]);
     }
-    this.actor.position.y = (this.walk ? 0 : this.home().y) + (this.offsets.root?.p[1] ?? 0);
+    this.actor.position.copy(this.place);
+    this.actor.position.y += this.offsets.root.p[1];
     // Blink, and move the lips.
-    const blink = !calm && this.time % 4.3 < 0.13 ? 0.08 : 1;
+    const blink = !calm && name !== "sleep" && name !== "stretch" && this.time % 4.3 < 0.13 ? 0.08 : 1;
     for (const eye of ["eye_l", "eye_r"]) if (this.parts[eye]) this.parts[eye].node.scale.y *= blink;
     const talking = this.mood === "talk" && !this.holding;
     const cheer = name === "happy";
@@ -399,7 +489,6 @@ export class Player {
     } else if (this.parts.mouth) {
       this.held = this.parts.mouth.node.getWorldPosition(V()).add(V(0, 0, 0.06));
     } else this.held = end ?? this.held;
-    if (!(arm && hand) && this.grip < 0.99 && !this.holding) this.actor.position.lerp(this.home(), 1 - this.grip);
   }
 
   // Where the knob should be, before the hand moves it.

@@ -20,13 +20,19 @@
           "think": "Réfléchit",
           "act": "Agit",
           "talk": "Parle",
-          "doubt": "Hésite"
+          "doubt": "Hésite",
+          "sleep": "Dort"
         }
       }
     },
     "select": {
       "area": {
         "name": "Pièce"
+      }
+    },
+    "switch": {
+      "wander": {
+        "name": "Promenade"
       }
     }
   }

@@ -20,13 +20,19 @@
           "think": "Thinking",
           "act": "Acting",
           "talk": "Talking",
-          "doubt": "Unsure"
+          "doubt": "Unsure",
+          "sleep": "Sleeping"
         }
       }
     },
     "select": {
       "area": {
         "name": "Area"
+      }
+    },
+    "switch": {
+      "wander": {
+        "name": "Walks around"
       }
     }
   }

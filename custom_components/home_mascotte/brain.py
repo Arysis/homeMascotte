@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import logging
 from pathlib import Path
+import random
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import conversation
@@ -34,7 +36,17 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
 from . import catalog
-from .const import CONFIRM_TIMEOUT, DOMAIN, SIGNAL_SCENE, Mood, Step
+from .const import (
+    CONFIRM_TIMEOUT,
+    DOMAIN,
+    LOST_DELAY,
+    SIGNAL_SCENE,
+    SLEEP_AFTER,
+    WANDER_DELAY,
+    WANDER_QUIET,
+    Mood,
+    Step,
+)
 
 if TYPE_CHECKING:
     from . import MascotteConfigEntry
@@ -96,8 +108,12 @@ class Brain:
         self.area_id: str | None = None
         self.mascot = catalog.DEFAULT_MASCOT
         self.rooms: dict[str, str] = {}
+        self.wander = True
         self.models: dict[str, dict[str, catalog.Model]] = {}
         self._number = 0
+        self._from: str | None = None
+        self._rush = False
+        self._last_attention = monotonic()
         self._gesture_number = 0
         self._screens: list[Screen] = []
         self._own_contexts: set[str] = set()
@@ -106,6 +122,8 @@ class Brain:
         self._unsub: list[Callable[[], None]] = []
         self._cancel_rest: Callable[[], None] | None = None
         self._cancel_confirm: Callable[[], None] | None = None
+        self._cancel_life: Callable[[], None] | None = None
+        self._cancel_lost: Callable[[], None] | None = None
         self._store: Store[dict[str, Any]] = Store(hass, 1, DOMAIN)
 
     # Life cycle
@@ -116,6 +134,7 @@ class Brain:
         saved = await self._store.async_load() or {}
         self.mascot = saved.get("mascot", self.mascot)
         self.rooms = saved.get("rooms", {})
+        self.wander = saved.get("wander", True)
         self.area_id = saved.get("area_id")
         if self.area_id not in self.areas:
             self.area_id = next(iter(self.areas), None)
@@ -131,6 +150,7 @@ class Brain:
         if async_subscribe_chat_logs is not None:
             self._unsub.append(async_subscribe_chat_logs(self.hass, self._on_chat))
         self._decor = self._read_decor()
+        self._plan_life()
 
     @callback
     def async_stop(self) -> None:
@@ -140,6 +160,12 @@ class Brain:
         self._unsub.clear()
         self._cancel_timer("_cancel_rest")
         self._cancel_timer("_cancel_confirm")
+        self._cancel_timer("_cancel_life")
+        self._cancel_timer("_cancel_lost")
+        # The screens subscribe again, to the brain that comes next.
+        for screen in self._screens:
+            screen.send({"type": "stopped"})
+        self._screens.clear()
 
     async def async_reload_models(self) -> None:
         """Read the models again, to pick up files added by the user."""
@@ -153,6 +179,7 @@ class Brain:
                 "mascot": self.mascot,
                 "rooms": self.rooms,
                 "area_id": self.area_id,
+                "wander": self.wander,
             },
             1,
         )
@@ -172,6 +199,8 @@ class Brain:
         return {
             "n": self._number,
             "area_id": self.area_id,
+            "from": self._from,
+            "rush": self._rush,
             "mood": self.mood,
             "text": self.text,
             "gesture": self.gesture.as_dict() if self.gesture else None,
@@ -189,6 +218,7 @@ class Brain:
             "type": "snapshot",
             "scene": self.scene(),
             "decor": self._decor,
+            "wander": self.wander,
             "mascot": (
                 mascots.get(self.mascot) or mascots[catalog.DEFAULT_MASCOT]
             ).as_dict(),
@@ -219,7 +249,14 @@ class Brain:
 
         @callback
         def remove() -> None:
+            if screen not in self._screens:
+                return
             self._screens.remove(screen)
+            if self.area_id not in self._watched_areas():
+                self._cancel_timer("_cancel_lost")
+                self._cancel_lost = async_call_later(
+                    self.hass, LOST_DELAY, self._on_lost
+                )
             for other in self._screens:
                 if other.area_id == screen.area_id:
                     self._send(other, {"type": "scene", "scene": self.scene()})
@@ -247,9 +284,10 @@ class Brain:
 
     async def async_ask(self, text: str, area_id: str | None, context: Context) -> str:
         """Pass a request on to Assist, as said from an area."""
+        self._last_attention = monotonic()
         device_id = None
         if area_id in self.areas:
-            self._move(area_id)
+            self._move(area_id, rush=True)
             device_id = self._screen_device(area_id)
         self._set_mood(Mood.LISTEN)
         self._own_contexts.add(context.id)
@@ -303,8 +341,20 @@ class Brain:
         """Bring the mascot to an area."""
         if area_id not in self.areas:
             raise ValueError(f"Unknown area {area_id}")
-        if self._move(area_id):
+        self._last_attention = monotonic()
+        moved = self._move(area_id, rush=True)
+        if self.mood is Mood.SLEEP:
+            self._set_mood(Mood.IDLE)
+        elif moved:
             self._send_scene()
+
+    @callback
+    def async_set_wander(self, wander: bool) -> None:
+        """Let the mascot walk around the house, or keep it where it is."""
+        self.wander = wander
+        self._save()
+        self._broadcast(self.snapshot())
+        async_dispatcher_send(self.hass, SIGNAL_SCENE)
 
     @callback
     def async_choose(
@@ -330,9 +380,11 @@ class Brain:
     # Moods
 
     @callback
-    def _move(self, area_id: str) -> bool:
+    def _move(self, area_id: str, *, rush: bool = False) -> bool:
         if area_id == self.area_id:
             return False
+        self._from = self.area_id
+        self._rush = rush
         self.area_id = area_id
         self._save()
         return True
@@ -388,6 +440,48 @@ class Brain:
             and not content.get("tool_calls")
         ):
             self._talk(content["content"])
+
+    # Its own life
+
+    def _watched_areas(self) -> set[str]:
+        """Return the areas where a screen is showing."""
+        return {s.area_id for s in self._screens if s.area_id in self.areas}
+
+    @callback
+    def _plan_life(self) -> None:
+        self._cancel_timer("_cancel_life")
+        self._cancel_life = async_call_later(
+            self.hass, random.uniform(*WANDER_DELAY), self._on_life
+        )
+
+    @callback
+    def _on_life(self, _now: Any) -> None:
+        """Take a walk, fall asleep, or simply stay."""
+        self._cancel_life = None
+        self._plan_life()
+        if self.mood is not Mood.IDLE or self.gesture:
+            return
+        alone = monotonic() - self._last_attention
+        here = self._decor.get(self.area_id or "", {})
+        if alone > SLEEP_AFTER and here.get("night") and not here.get("light"):
+            self._set_mood(Mood.SLEEP)
+            return
+        others = sorted(self._watched_areas() - {self.area_id})
+        if not self.wander or not others or alone < WANDER_QUIET:
+            return
+        # Rooms with the light on are where people are likely to be.
+        weights = [3 if self._decor[a]["light"] else 1 for a in others]
+        self._move(random.choices(others, weights)[0])
+        self._send_scene()
+
+    @callback
+    def _on_lost(self, _now: Any) -> None:
+        """Its screen was closed: join one that is still showing."""
+        self._cancel_lost = None
+        watched = self._watched_areas()
+        if watched and self.area_id not in watched:
+            self._move(min(watched))
+            self._send_scene()
 
     # Lights
 
@@ -509,3 +603,7 @@ class Brain:
         if decor != self._decor:
             self._decor = decor
             self._broadcast({"type": "decor", "decor": decor})
+            here = decor.get(self.area_id or "", {})
+            if self.mood is Mood.SLEEP and (here.get("light") or not here.get("night")):
+                self._last_attention = monotonic()
+                self._set_mood(Mood.IDLE)

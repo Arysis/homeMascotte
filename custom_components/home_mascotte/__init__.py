@@ -15,7 +15,7 @@ from .brain import Brain
 from .const import DOMAIN, PANEL_PATH, URL_BASE, URL_USER, VERSION
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.SELECT, Platform.SENSOR]
+PLATFORMS = [Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 
 type MascotteConfigEntry = ConfigEntry[Brain]
 

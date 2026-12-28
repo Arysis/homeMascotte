@@ -50,7 +50,8 @@ form button{background:var(--warm);color:#2a1b2e}
 .tools.left{right:auto;left:12px}
 .tools button{box-shadow:0 3px 0 #0002}
 .compact .tools{display:none}
-.call{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:0 24px;height:52px;font-weight:700;box-shadow:0 5px 0 #0002;white-space:nowrap}
+.call{position:absolute;left:50%;top:max(14px,4%);transform:translateX(-50%);padding:0 20px;font-weight:600;box-shadow:0 4px 0 #0002;max-width:calc(100% - 24px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.stage:not(.compact) .call{max-width:calc(100% - 260px)}
 .panel{position:absolute;right:12px;top:68px;width:min(300px,calc(100% - 24px));max-height:calc(100% - 90px);overflow:auto;background:var(--paper);border-radius:20px;padding:18px;box-shadow:0 6px 0 #0002;display:grid;gap:8px}
 .panel h2{font-size:15px;margin:8px 0 2px}.panel h2:first-child{margin-top:0}
 .choices{display:flex;flex-wrap:wrap;gap:8px}
@@ -73,9 +74,14 @@ export class Stage {
   }
 
   setHass(hass) {
-    const changed = hass.connection !== this.hass?.connection;
+    const old = this.hass?.connection;
     this.hass = hass;
-    if (changed) this.connect();
+    if (hass.connection === old) return;
+    // After a cut or a restart, ask for the whole situation again.
+    this.again ??= () => this.connect();
+    old?.removeEventListener("ready", this.again);
+    hass.connection.addEventListener("ready", this.again);
+    this.connect();
   }
 
   setArea(areaId) {
@@ -92,6 +98,9 @@ export class Stage {
     this.bubble.setAttribute("role", "status");
     this.input = el("input", { placeholder: t.ask, autocomplete: "off", maxLength: 500, enterKeyHint: "send" });
     this.input.setAttribute("aria-label", t.ask);
+    const attend = () => this.player?.attend(this.input.value !== "" && this.root.activeElement === this.input);
+    for (const type of ["input", "focus", "blur"]) this.input.addEventListener(type, attend);
+    this.attend = attend;
     this.form = el("form", { onsubmit: (e) => this.ask(e) }, this.input, Object.assign(button(t.send, ICONS.send), { type: "submit", onclick: null }));
     this.callButton = el("button", { type: "button", className: "call", hidden: true, textContent: t.call, onclick: () => this.call() });
     this.panel = el("div", { className: "panel", hidden: true });
@@ -112,10 +121,14 @@ export class Stage {
       if (this.player) this.player.visible = entry.isIntersecting;
     });
     this.seen.observe(this.box);
+    // The mascot must not walk into a window that nobody can see.
+    this.watch = () => (document.hidden ? this.disconnect() : this.connect());
+    document.addEventListener("visibilitychange", this.watch);
   }
 
   async connect() {
     this.disconnect();
+    if (document.hidden && this.box) return;
     if (!this.hass || !this.root.isConnected && !this.root.host?.isConnected) return;
     this.build();
     const turn = (this.turn = (this.turn ?? 0) + 1);
@@ -123,32 +136,44 @@ export class Stage {
       const unsubscribe = await this.hass.connection.subscribeMessage(
         (message) => turn === this.turn && this.receive(message),
         { type: `${DOMAIN}/subscribe`, area_id: this.areaId ?? null },
+        { resubscribe: false },
       );
       if (turn === this.turn) this.unsubscribe = unsubscribe;
       else unsubscribe();
     } catch (err) {
-      if (turn === this.turn) this.say(this.t.notready);
+      if (turn !== this.turn) return;
+      this.say(this.t.notready);
+      this.retry = setTimeout(() => this.connect(), 5000);
       console.error("home-mascotte", err);
     }
   }
 
   disconnect() {
     this.turn = (this.turn ?? 0) + 1;
-    this.unsubscribe?.();
+    clearTimeout(this.retry);
+    // The connection may already be gone, and the subscription with it.
+    Promise.resolve(this.unsubscribe?.()).catch(() => {});
     this.unsubscribe = null;
   }
 
   destroy() {
     this.disconnect();
+    this.hass?.connection.removeEventListener("ready", this.again);
+    this.hass = null;
     this.player?.dispose();
     this.player = null;
     this.observer?.disconnect();
     this.seen?.disconnect();
+    if (this.watch) document.removeEventListener("visibilitychange", this.watch);
     this.box?.remove();
     this.box = null;
   }
 
   async receive(message) {
+    if (message.type === "stopped") {
+      this.retry = setTimeout(() => this.connect(), 1500);
+      return;
+    }
     this.main = message.main;
     if (message.type === "snapshot") {
       this.house = message;
@@ -203,12 +228,19 @@ export class Stage {
     }
     this.player?.setInset(this.showInput ? 64 : 0);
     this.player?.setDecor(this.decor[this.areaId] ?? { light: false, night: false });
-    this.player?.play(scene, this.here);
+    this.player?.play({ ...scene, side: this.side() }, this.here);
     this.callButton.hidden = this.here;
-    this.callButton.textContent = this.main ? t.call : t.second;
+    const there = this.house.areas.find((a) => a.id === scene.area_id)?.name;
+    this.callButton.textContent = this.main ? (there ? t.where(there) : t.call) : t.second;
     this.callButton.disabled = !this.main;
     const failed = scene.gesture?.step === "fail";
-    this.say(this.here ? (failed ? t.failed : scene.text) : "");
+    this.say(this.here ? (failed ? t.failed : scene.mood === "sleep" ? "Zzz…" : scene.text) : "");
+  }
+
+  // 1 when the mascot goes to a room further in the list, -1 when it comes back.
+  side() {
+    const place = (id) => this.house.areas.findIndex((a) => a.id === id);
+    return place(this.scene.area_id) >= place(this.scene.from) ? 1 : -1;
   }
 
   say(text) {
@@ -234,6 +266,7 @@ export class Stage {
     const text = this.input.value.trim();
     if (!text) return;
     this.input.value = "";
+    this.attend();
     try {
       await this.send("ask", { text, area_id: this.areaId });
     } catch (err) {
@@ -266,6 +299,10 @@ export class Stage {
         el("h2", { textContent: t.decor }),
         choices([{ id: "", name: t.auto }, ...house.rooms], area.custom ? area.room.id : "", (room) => choose({ area_id: area.id, room })),
       );
+    this.panel.append(
+      el("h2", { textContent: t.wander }),
+      choices([{ id: true, name: t.yes }, { id: false, name: t.no }], house.wander, (wander) => choose({ wander })),
+    );
     if (this.onArea && house.areas.length)
       this.panel.append(el("h2", { textContent: t.room }), choices(house.areas, area?.id, (id) => this.onArea(id)));
   }

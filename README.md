@@ -6,8 +6,8 @@ quelque chose, elle le fait : pour allumer la lumière, elle tire le fil de la l
 *English summary: a single 3D mascot that lives on your Home Assistant screens and
 acts out what Assist does. Code and [model guide](docs/MODELS.md) are in English.*
 
-**Version 0.1 : première étape.** Demandes écrites et geste pour les lampes. La
-voix, les volets et le chauffage viendront ensuite.
+**Version 0.2.** Demandes écrites, geste pour les lampes, et une mascotte qui vit
+toute seule. La voix, les volets et le chauffage viendront ensuite.
 
 ## Installer
 
@@ -31,6 +31,18 @@ exposée à Assist (Paramètres > Assistants vocaux > Exposer).
 - **Tes propres modèles** : voir [docs/MODELS.md](docs/MODELS.md).
 - **Automatisations** : `select.mascotte_piece` déplace la mascotte et
   `sensor.mascotte_humeur` dit ce qu'elle fait.
+
+## Sa vie à elle
+
+- **De pièce en pièce** : toutes les 30 à 90 secondes, elle peut partir vers une autre
+  pièce qui a un écran ouvert et visible, plutôt là où la lumière est allumée. Elle
+  sort d'un écran avant d'entrer dans l'autre.
+- **Dans sa pièce** : elle se promène, s'assoit, regarde par la fenêtre, danse, salue.
+- **Avec toi** : elle reste au moins 25 secondes après une demande, et s'approche quand
+  tu commences à écrire.
+- **La nuit** : lumière éteinte et 10 minutes sans demande, elle s'endort. La lumière ou
+  une demande la réveille.
+- **Pour qu'elle reste en place** : bouton palette, ou `switch.mascotte_promenade`.
 
 ## Comment ça marche
 

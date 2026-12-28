@@ -7,6 +7,7 @@ const TEXTS = {
     room: "Room", decor: "Decor of this room", auto: "Automatic", close: "Close",
     full: "Full screen", menu: "Menu", height: "Height (pixels)", input: "Show the text field",
     notready: "The mascot is not ready. Is the integration installed?", webgl: "This screen cannot show 3D.",
+    wander: "Walks from room to room", yes: "Yes", no: "No", where: (room) => `It is in: ${room}. Call it`,
     second: "Another screen in this room already shows the mascot.",
   },
   fr: {
@@ -17,6 +18,7 @@ const TEXTS = {
     room: "Pièce", decor: "Décor de cette pièce", auto: "Automatique", close: "Fermer",
     full: "Plein écran", menu: "Menu", height: "Hauteur (pixels)", input: "Afficher la zone de texte",
     notready: "La mascotte n'est pas prête. L'intégration est-elle installée ?", webgl: "Cet écran ne peut pas afficher la 3D.",
+    wander: "Se promène de pièce en pièce", yes: "Oui", no: "Non", where: (room) => `Elle est partie : ${room}. L'appeler`,
     second: "Un autre écran de cette pièce montre déjà la mascotte.",
   },
 };
