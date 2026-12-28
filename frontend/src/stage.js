@@ -174,6 +174,7 @@ export class Stage {
       this.retry = setTimeout(() => this.connect(), 1500);
       return;
     }
+    if (message.type === "snapshot" && this.outdated(message.version)) return;
     this.main = message.main;
     if (message.type === "snapshot") {
       this.house = message;
@@ -186,6 +187,15 @@ export class Stage {
       await this.dress();
     }
     this.refresh();
+  }
+
+  // A wall screen has nobody to reload it after an update. Once per version, in
+  // case the browser keeps serving the old file.
+  outdated(version) {
+    if (!version || version === VERSION || sessionStorage.getItem(DOMAIN) === version) return false;
+    sessionStorage.setItem(DOMAIN, version);
+    location.reload();
+    return true;
   }
 
   get area() {

@@ -42,6 +42,7 @@ from .const import (
     LOST_DELAY,
     SIGNAL_SCENE,
     SLEEP_AFTER,
+    VERSION,
     WANDER_DELAY,
     WANDER_QUIET,
     Mood,
@@ -216,6 +217,7 @@ class Brain:
         mascots = self.models["mascots"]
         return {
             "type": "snapshot",
+            "version": VERSION,
             "scene": self.scene(),
             "decor": self._decor,
             "wander": self.wander,

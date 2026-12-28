@@ -6,7 +6,7 @@ quelque chose, elle le fait : pour allumer la lumière, elle tire le fil de la l
 *English summary: a single 3D mascot that lives on your Home Assistant screens and
 acts out what Assist does. Code and [model guide](docs/MODELS.md) are in English.*
 
-**Version 0.2.** Demandes écrites, geste pour les lampes, et une mascotte qui vit
+Demandes écrites, geste pour les lampes, et une mascotte qui vit
 toute seule. La voix, les volets et le chauffage viendront ensuite.
 
 ## Installer
@@ -14,11 +14,18 @@ toute seule. La voix, les volets et le chauffage viendront ensuite.
 Il faut Home Assistant 2026.10 ou plus récent, et au moins une pièce avec une lampe
 exposée à Assist (Paramètres > Assistants vocaux > Exposer).
 
-1. Copie le dossier `custom_components/home_mascotte` dans le dossier
-   `custom_components` de ta configuration Home Assistant (crée-le s'il manque).
+[![Ajouter à Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Arysis&repository=homeMascotte&category=integration)
+
+1. Clique sur le bouton ci-dessus, ou va dans Paramètres > Marketplace > **Ajouter grâce
+   à un lien** et colle `https://github.com/Arysis/homeMascotte`. Puis **Installer**. Home Assistant
+   demande une seule fois de relier un compte GitHub. Avant la version 2026.11,
+   passe par HACS > Dépôts personnalisés, type Intégration.
 2. Redémarre Home Assistant.
 3. Paramètres > Appareils et services > Ajouter une intégration > **Home Mascotte**.
 4. Ouvre **Mascotte** dans le menu et choisis la pièce de l'écran.
+
+**Mettre à jour** : Paramètres > Mises à jour, puis redémarre Home Assistant. Les
+écrans se rechargent tout seuls.
 
 ## Utiliser
 
@@ -59,5 +66,9 @@ npm run models   # redessine les modèles 3D
 npm run build    # construit l'affichage dans custom_components/home_mascotte/www
 python -m pytest
 ```
+
+Home Assistant propose une mise à jour à chaque changement de `main` : développe sur une
+autre branche. Pour une nouvelle version, change `version` dans `manifest.json` et
+`const.py`, lance `npm run build`, puis fusionne dans `main`.
 
 Licence MIT.

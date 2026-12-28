@@ -1,6 +1,8 @@
 """The brain, seen from a screen."""
 
 from datetime import timedelta
+import json
+from pathlib import Path
 
 from homeassistant.components import conversation
 from homeassistant.core import Context
@@ -14,7 +16,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.home_mascotte.catalog import room_for
-from custom_components.home_mascotte.const import DOMAIN
+from custom_components.home_mascotte.const import DOMAIN, VERSION
 
 LAMP = "light.lampe"
 
@@ -212,6 +214,14 @@ async def test_choose_models_and_reload(hass, house, screen):
     assert await hass.config_entries.async_reload(entry.entry_id)
     assert entry.runtime_data.mascot == "goutte"
     assert entry.runtime_data.rooms == {salon: "neutral"}
+
+
+async def test_version(hass, house, screen):
+    """The manifest, the server and the screens name the same version."""
+    manifest = Path("custom_components", DOMAIN, "manifest.json").read_text()
+    salon, _ = await house()
+    _, first = await screen(salon)
+    assert first["version"] == json.loads(manifest)["version"] == VERSION
 
 
 async def test_entities(hass, house):
