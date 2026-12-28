@@ -1,0 +1,468 @@
+// The 3D stage: one room, and the mascot when the server gave it to this screen.
+import {
+  ACESFilmicToneMapping, AmbientLight, Box3, CatmullRomCurve3, Color, DirectionalLight,
+  Group, HemisphereLight, Mesh, MeshStandardMaterial, PCFShadowMap, PerspectiveCamera, PointLight,
+  Quaternion, Scene, SphereGeometry, TubeGeometry, Vector3, WebGLRenderer,
+} from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { MOOD_POSE, PARTS, POSES } from "./poses.js";
+
+const loader = new GLTFLoader();
+const files = new Map();
+const load = (url) => {
+  if (!files.has(url)) {
+    const file = loader.loadAsync(url);
+    file.catch(() => files.delete(url));
+    files.set(url, file);
+  }
+  return files.get(url).then((gltf) => {
+    // Materials are cloned: each stage lights its own room.
+    const scene = gltf.scene.clone(true);
+    const copies = new Map();
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      if (!copies.has(o.material)) copies.set(o.material, o.material.clone());
+      o.material = copies.get(o.material);
+    });
+    return scene;
+  });
+};
+
+const damp = (from, to, speed, dt) => from + (to - from) * (1 - Math.exp(-speed * dt));
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const V = (x = 0, y = 0, z = 0) => new Vector3(x, y, z);
+
+// Seconds of each step of the gesture.
+const GRAB = 0.2;
+const PULL = 0.16;
+const RELEASE = 0.22;
+const HAPPY = 1.1;
+
+export class Player {
+  constructor(canvas, { compact = false } = {}) {
+    this.canvas = canvas;
+    this.compact = compact;
+    this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: "low-power" });
+    this.renderer.toneMapping = ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = PCFShadowMap;
+    this.ratio = Math.min(devicePixelRatio || 1, 1.75);
+
+    this.scene = new Scene();
+    this.camera = new PerspectiveCamera(30, 1, 0.1, 40);
+    this.sky = new HemisphereLight("#ffffff", "#c99a78", 1);
+    this.ambient = new AmbientLight("#ffffff", 0.3);
+    this.sun = new DirectionalLight("#fff2dc", 2);
+    this.sun.position.set(3.2, 5.5, 5);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(1024, 1024);
+    this.sun.shadow.radius = 4;
+    this.sun.shadow.normalBias = 0.03;
+    Object.assign(this.sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -2, near: 1, far: 14 });
+    this.bulb = new PointLight("#ffc56e", 0, 9, 1.6);
+    this.scene.add(this.sky, this.ambient, this.sun, this.bulb);
+
+    this.cord = new Group();
+    this.rope = new Mesh(undefined, new MeshStandardMaterial({ color: "#fff3df", roughness: 0.8 }));
+    this.knob = new Mesh(new SphereGeometry(0.055, 18, 12), new MeshStandardMaterial({ color: "#ff6142", roughness: 0.45 }));
+    this.rope.castShadow = this.knob.castShadow = true;
+    this.cord.add(this.rope, this.knob);
+    this.scene.add(this.cord);
+    this.swing = 0;
+
+    this.actor = new Group();
+    this.actor.visible = false;
+    this.scene.add(this.actor);
+    this.parts = {};
+    this.offsets = {};
+    this.mood = "idle";
+    this.action = null;
+    this.walk = null;
+    this.present = false;
+    this.decor = { light: false, night: false };
+    this.lit = 0;
+    this.dark = 0;
+    this.time = 0;
+    this.anchor = { mascot: V(0, 0, 0.35), cord: V(0.52, 2.07, 0.45), lamp: V(0.52, 2, 0.45) };
+    this.frames = { count: 0, since: 0 };
+    this.visible = true;
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.last = performance.now();
+    const loop = (now) => {
+      if (!this.running) return;
+      this.request = requestAnimationFrame(loop);
+      if (!this.visible || document.hidden) return;
+      // Resting, 30 images a second are enough: tablets stay cool.
+      if (!this.action && !this.walk && now - this.last < 30) return;
+      const dt = Math.max(0, now - this.last) / 1000;
+      this.last = now;
+      this.step(Math.min(dt, 0.1));
+      this.watchSpeed(dt);
+    };
+    this.request = requestAnimationFrame(loop);
+  }
+
+  stop() {
+    this.running = false;
+    cancelAnimationFrame(this.request);
+  }
+
+  dispose() {
+    this.stop();
+    this.disposed = true;
+    for (const root of [this.room, this.actor, this.cord]) this.free(root);
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+  }
+
+  free(root) {
+    // Geometries are shared through the file cache; materials are ours.
+    root?.traverse((o) => o.material?.dispose());
+  }
+
+  // A slow device loses sharpness first, then shadows.
+  watchSpeed(dt) {
+    const f = this.frames;
+    if (dt > 0.5) return;
+    f.count += 1;
+    f.since += dt;
+    if (f.since < 3) return;
+    if (f.count / f.since < 18) {
+      if (this.ratio > 1) this.ratio = 1;
+      else if (this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.enabled = false;
+        this.sun.castShadow = false;
+      } else this.ratio = Math.max(0.6, this.ratio - 0.2);
+      this.resize();
+    }
+    f.count = f.since = 0;
+  }
+
+  resize(width = this.width, height = this.height) {
+    if (!width || !height) return;
+    this.width = width;
+    this.height = height;
+    this.renderer.setPixelRatio(this.ratio);
+    this.renderer.setSize(width, height, false);
+    const aspect = width / height;
+    this.camera.aspect = aspect;
+    // Keep the mascot and its cord in view, whatever the shape of the screen.
+    const target = this.anchor.mascot.clone().add(this.compact ? V(0.2, 0.93, 0) : V(0.2, 1.08, 0));
+    const tall = this.compact ? 2.35 : 2.75;
+    const wide = this.compact ? 1.9 : 2.3;
+    const half = Math.tan((this.camera.fov * Math.PI) / 360);
+    // The text field covers the bottom: frame the picture above it.
+    const inset = this.inset ?? 0;
+    const distance = Math.max((tall / 2 / half) * (height / Math.max(80, height - inset)), wide / 2 / half / aspect);
+    this.camera.position.copy(target).add(V(0.2, 0.15, 1).normalize().multiplyScalar(distance));
+    this.camera.lookAt(target);
+    this.camera.setViewOffset(width, height, 0, inset / 2, width, height);
+    this.edge = Math.min(3.4, distance * half * aspect + 0.7);
+  }
+
+  setInset(inset) {
+    if (inset === this.inset) return;
+    this.inset = inset;
+    this.resize();
+  }
+
+  async setRoom(url) {
+    if (url === this.roomUrl) return;
+    this.roomUrl = url;
+    const room = await load(url);
+    if (this.disposed || url !== this.roomUrl) return;
+    if (this.room) {
+      this.scene.remove(this.room);
+      this.free(this.room);
+    }
+    this.room = room;
+    this.glow = [];
+    this.skies = [];
+    room.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = o.receiveShadow = true;
+      const name = o.material.name;
+      if (name.startsWith("lamp")) {
+        this.glow.push(o.material);
+        o.castShadow = false;
+      }
+      if (name.startsWith("sky")) this.skies.push([o.material, o.material.color.clone()]);
+      if (name === "moon") this.moon = o;
+    });
+    this.scene.add(room);
+    room.updateMatrixWorld(true);
+    const at = (name, fallback) => room.getObjectByName(name)?.getWorldPosition(V()) ?? fallback;
+    this.anchor.mascot = at("anchor_mascot", V(0, 0, 0.35));
+    this.anchor.cord = at("anchor_cord", this.anchor.mascot.clone().add(V(0.52, 2.07, 0.1)));
+    this.anchor.lamp = at("anchor_lamp", this.anchor.cord);
+    this.bulb.position.copy(this.anchor.lamp);
+    this.resize();
+  }
+
+  async setMascot(url) {
+    if (url === this.mascotUrl) return;
+    this.mascotUrl = url;
+    const model = await load(url);
+    if (this.disposed || url !== this.mascotUrl) return;
+    this.free(this.actor);
+    this.actor.clear();
+    // Any file is brought to 1 unit tall, feet on the floor.
+    const size = new Box3().setFromObject(model);
+    const scale = 1 / (size.max.y - size.min.y || 1);
+    model.scale.multiplyScalar(scale);
+    model.position.y -= size.min.y * scale;
+    model.traverse((o) => {
+      if (o.isMesh) o.castShadow = true;
+    });
+    this.actor.add(model);
+    this.unit = 1 / scale;
+    this.parts = {};
+    for (const name of [...PARTS, "hand_l", "hand_r", "mouth_smile", "mouth_open"]) {
+      const part = model.getObjectByName(name);
+      if (part)
+        this.parts[name] = { node: part, p: part.position.clone(), q: part.quaternion.clone(), s: part.scale.clone() };
+    }
+    this.offsets = {};
+    this.actor.updateMatrixWorld(true);
+  }
+
+  // Orders coming from the server
+
+  setDecor(decor) {
+    this.decor = decor;
+  }
+
+  play(scene, present) {
+    if (present !== this.present) {
+      const first = this.present === false && !this.actor.visible && this.time < 0.5;
+      this.present = present;
+      if (first || still()) {
+        this.actor.visible = present;
+        this.walk = null;
+        this.actor.position.copy(this.home());
+      } else this.travel(present);
+    }
+    this.mood = scene.mood;
+    if (!present) {
+      this.action = null;
+      return;
+    }
+    const g = scene.gesture;
+    if (g?.type === "cord") {
+      if (this.action?.id !== g.id && this.done !== g.id)
+        this.action = { id: g.id, step: "grab", t: 0, on: g.on, from: this.decor.light };
+      if (this.action?.id === g.id && g.step !== "grab") this.action.verdict = g.step;
+    }
+  }
+
+  home() {
+    return this.anchor.mascot.clone();
+  }
+
+  travel(coming) {
+    const side = coming ? -this.edge : this.edge;
+    if (coming) this.actor.position.copy(this.home()).setX(this.home().x + side);
+    this.actor.visible = true;
+    this.walk = { coming, to: coming ? this.home() : this.home().setX(this.home().x + side) };
+  }
+
+  // One image
+
+  step(dt) {
+    this.time += dt;
+    this.moveActor(dt);
+    this.playAction(dt);
+    this.pose(dt);
+    this.hangCord(dt);
+    this.light(dt);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  moveActor(dt) {
+    let heading = 0;
+    if (this.walk) {
+      const gap = this.walk.to.x - this.actor.position.x;
+      const stride = 3.4 * dt;
+      heading = Math.sign(gap) * 1.15;
+      if (Math.abs(gap) <= stride) {
+        this.actor.position.copy(this.walk.to);
+        this.actor.visible = this.walk.coming;
+        this.walk = null;
+      } else this.actor.position.x += Math.sign(gap) * stride;
+    }
+    this.actor.rotation.y = damp(this.actor.rotation.y, heading, 12, dt);
+  }
+
+  playAction(dt) {
+    const a = this.action;
+    if (!a || this.walk) return;
+    a.t += dt;
+    const next = (step) => Object.assign(a, { step, t: 0 });
+    if (a.step === "grab" && a.t >= GRAB) {
+      if (a.verdict === "pull") next("pull");
+      else if (a.verdict === "fail") next("tug");
+    } else if (a.step === "pull" && a.t >= PULL) {
+      a.clicked = true; // the decor may light up now
+      this.swing = 1;
+      next("release");
+    } else if (a.step === "release" && a.t >= RELEASE) next("happy");
+    else if (a.step === "tug" && a.t >= 0.5) next("broken");
+    else if ((a.step === "happy" && a.t >= HAPPY) || (a.step === "broken" && a.t >= 4)) {
+      this.done = a.id;
+      this.action = null;
+    }
+  }
+
+  get holding() {
+    return ["grab", "pull", "tug", "broken"].includes(this.action?.step);
+  }
+
+  poseName() {
+    if (this.walk) return "walk";
+    const step = this.action?.step;
+    if (step === "grab") return "reach";
+    if (step === "pull" || step === "tug") return "pull";
+    if (step === "release" || step === "happy") return "happy";
+    if (step === "broken") return "doubt";
+    return MOOD_POSE[this.mood] ?? "idle";
+  }
+
+  pose(dt) {
+    const name = this.poseName();
+    const calm = still();
+    const pose = POSES[name](calm ? 0 : this.time);
+    const speed = this.holding && name !== "doubt" ? 26 : 13;
+    const q = new Quaternion();
+    for (const key of ["root", ...PARTS]) {
+      const o = (this.offsets[key] ??= { r: [0, 0, 0], p: [0, 0, 0], s: [1, 1, 1] });
+      const want = pose[key] ?? {};
+      for (let i = 0; i < 3; i++) {
+        o.r[i] = damp(o.r[i], want.r?.[i] ?? 0, speed, dt);
+        o.p[i] = damp(o.p[i], want.p?.[i] ?? 0, speed, dt);
+        o.s[i] = damp(o.s[i], want.s?.[i] ?? 1, speed, dt);
+      }
+      const part = this.parts[key];
+      if (!part) continue;
+      const { node } = part;
+      const unit = this.unit ?? 1;
+      node.position.copy(part.p).add(V(...o.p).multiplyScalar(unit));
+      node.rotation.set(...o.r);
+      node.quaternion.premultiply(part.q);
+      node.scale.set(part.s.x * o.s[0], part.s.y * o.s[1], part.s.z * o.s[2]);
+    }
+    this.actor.position.y = (this.walk ? 0 : this.home().y) + (this.offsets.root?.p[1] ?? 0);
+    // Blink, and move the lips.
+    const blink = !calm && this.time % 4.3 < 0.13 ? 0.08 : 1;
+    for (const eye of ["eye_l", "eye_r"]) if (this.parts[eye]) this.parts[eye].node.scale.y *= blink;
+    const talking = this.mood === "talk" && !this.holding;
+    const cheer = name === "happy";
+    const { mouth_smile: smile, mouth_open: open } = this.parts;
+    if (open && smile) {
+      open.node.visible = talking || cheer;
+      smile.node.visible = !open.node.visible;
+      open.node.scale.y = open.s.y * (cheer ? 1 : 0.45 + 0.55 * Math.abs(Math.sin(this.time * 9) * Math.sin(this.time * 5.3)));
+    }
+    this.reach(q, dt);
+  }
+
+  // Bring the hand to the cord. Without arms, the whole mascot jumps to it.
+  reach(q, dt) {
+    this.grip = damp(this.grip ?? 0, this.holding ? 1 : 0, this.holding ? 22 : 12, dt);
+    if (this.grip < 0.01) return;
+    const end = this.action?.step === "broken" ? null : this.cordEnd();
+    this.actor.updateMatrixWorld(true);
+    const side = this.anchor.cord.x >= this.anchor.mascot.x ? "l" : "r";
+    const arm = this.parts[`arm_${side}`];
+    const hand = this.parts[`hand_${side}`];
+    if (arm && hand) {
+      const { node } = arm;
+      const goal = end ?? this.actor.localToWorld(V(side === "l" ? 0.5 : -0.5, 0.42, 0.25));
+      const local = node.parent.worldToLocal(goal.clone()).sub(node.position);
+      const rest = hand.p.clone();
+      q.setFromUnitVectors(rest.clone().normalize(), local.clone().normalize());
+      node.quaternion.slerp(q, this.grip);
+      const stretch = Math.min(2, Math.max(0.7, local.length() / (rest.length() * arm.s.x)));
+      node.scale.multiplyScalar(1 + (stretch - 1) * this.grip);
+      node.updateWorldMatrix(true, true);
+      this.held = hand.node.getWorldPosition(V());
+    } else if (this.parts.mouth && end) {
+      const mouth = this.parts.mouth.node.getWorldPosition(V());
+      const shift = end.clone().sub(mouth);
+      this.actor.position.lerp(this.actor.position.clone().add(shift).add(V(0, 0, -0.06)), this.grip);
+      this.actor.updateMatrixWorld(true);
+      this.held = this.parts.mouth.node.getWorldPosition(V()).add(V(0, 0, 0.06));
+    } else if (this.parts.mouth) {
+      this.held = this.parts.mouth.node.getWorldPosition(V()).add(V(0, 0, 0.06));
+    } else this.held = end ?? this.held;
+    if (!(arm && hand) && this.grip < 0.99 && !this.holding) this.actor.position.lerp(this.home(), 1 - this.grip);
+  }
+
+  // Where the knob should be, before the hand moves it.
+  cordEnd() {
+    const a = this.action;
+    const rest = this.anchor.cord.clone().setY(this.anchor.mascot.y + 1.02);
+    let down = 0;
+    if (a?.step === "pull") down = Math.min(1, a.t / PULL) * 0.26;
+    if (a?.step === "tug") down = Math.abs(Math.sin(a.t * 19)) * 0.2;
+    return rest.add(V(0, -down, 0));
+  }
+
+  hangCord(dt) {
+    const top = this.anchor.cord;
+    this.swing = damp(this.swing, 0, 2.2, dt);
+    const sway = Math.sin(this.time * 9) * this.swing;
+    const broken = this.action?.step === "broken";
+    let end = this.cordEnd().add(V(sway * 0.12, Math.abs(sway) * 0.05, 0));
+    if (this.holding && this.held && this.actor.visible) end.lerp(this.held, this.grip);
+    let points;
+    if (broken && this.held) {
+      // It came off: it hangs from the hand.
+      end = this.held.clone();
+      points = [end, end.clone().add(V(0.05, -0.16, 0.05)), end.clone().add(V(0.02, -0.34, 0.03)), end.clone().add(V(0.09, -0.46, 0.06))];
+    } else {
+      const mid = top.clone().lerp(end, 0.5).add(V(-sway * 0.05, 0, 0));
+      points = [top.clone(), mid, end];
+    }
+    this.rope.geometry?.dispose();
+    this.rope.geometry = new TubeGeometry(new CatmullRomCurve3(points), 14, 0.014, 6);
+    this.knob.position.copy(points.at(-1));
+    this.knob.visible = true;
+  }
+
+  light(dt) {
+    // While the cord is being pulled, the decor waits for the click.
+    const waiting = this.action && !this.action.clicked && !["tug", "broken"].includes(this.action.step);
+    const on = waiting ? this.action.from : this.decor.light;
+    this.lit = damp(this.lit, on ? 1 : 0, 16, dt);
+    this.dark = damp(this.dark, this.decor.night ? 1 : 0, 2, dt);
+    const { lit, dark } = this;
+    const mix = (day, night) => day + (night - day) * dark;
+    this.sky.color.set("#ffffff").lerp(new Color("#5a6cc0"), dark);
+    this.sky.intensity = mix(1.0, 0.6) + lit * 0.45;
+    this.ambient.intensity = mix(0.25, 0.1) + lit * 0.2;
+    this.sun.color.set("#fff2dc").lerp(new Color("#8fa4ff"), dark);
+    this.sun.intensity = mix(1.7, 0.75) + lit * 0.45;
+    this.bulb.intensity = lit * 9;
+    for (const m of this.glow ?? []) {
+      m.emissive.set("#ffd27a");
+      m.emissiveIntensity = lit * 2.6;
+      m.color.set("#fff1c9").lerp(new Color("#8d8496"), 1 - lit);
+    }
+    for (const [m, day] of this.skies ?? []) {
+      m.color.copy(day).lerp(new Color("#1b2757"), dark);
+      m.emissive.copy(m.color);
+      m.emissiveIntensity = mix(0.55, 0.5);
+    }
+    if (this.moon) {
+      this.moon.material.emissive.set("#fff6d8");
+      this.moon.material.emissiveIntensity = 0.8;
+    }
+    this.scene.background ??= new Color();
+    this.scene.background.set("#e8d3b5").lerp(new Color("#1a1730"), dark * (1 - lit * 0.4));
+  }
+}

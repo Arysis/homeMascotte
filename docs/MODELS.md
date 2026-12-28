@@ -1,0 +1,49 @@
+# Make your own mascot or room
+
+A model is one `.glb` file (binary glTF, exported by Blender and most 3D tools).
+Copy it to the configuration folder of Home Assistant, then reload the page:
+
+- mascots: `config/home_mascotte/mascots/my-robot.glb`
+- rooms: `config/home_mascotte/rooms/my-garage.glb`
+
+It appears in the appearance panel under the name of the file. Updates of the
+integration never touch this folder. These files are served without a login on
+your network, so put nothing private in them.
+
+## Mascot
+
+Any size works: the mascot is scaled to one unit and its feet put on the floor.
+It must stand up (+Y) and look forward (+Z, "Front" in Blender).
+
+The ready-made animations move the nodes below, by name. Every one is optional:
+a missing part is simply not animated. The origin of a node is its joint, so put
+the origin of an arm at the shoulder.
+
+| Node | What it is |
+|---|---|
+| `body` | Everything above the legs. Parent of the face and the arms |
+| `eye_l`, `eye_r` | Eyes (they blink) |
+| `mouth` | Mouth, holding `mouth_smile` (at rest) and `mouth_open` (talking) |
+| `arm_l`, `arm_r` | Arms. `l` is the mascot's left, at +X |
+| `hand_l`, `hand_r` | Inside the arm, where the cord is held |
+| `leg_l`, `leg_r` | Legs, outside `body` |
+
+Without arms, the mascot jumps and catches the cord with its mouth (`mouth`).
+"Goutte" is an example.
+
+## Room
+
+One unit is the height of a mascot. The back wall is around z = -1.9 and the
+camera looks from the front, slightly from the right.
+
+| Name | Kind | What it does |
+|---|---|---|
+| `anchor_mascot` | empty node | Where the mascot stands |
+| `anchor_cord` | empty node | Where the top of the cord is tied |
+| `anchor_lamp` | empty node | Where the light comes from |
+| `lamp…` | material | Shines when a light of the area is on |
+| `sky…` | material | Turns dark at night |
+
+Keep files light: the shipped ones weigh 0.2 to 0.5 MB, with no texture. The
+shipped models are drawn by `tools/build-models.mjs` (`npm run models`), which can
+serve as a template.

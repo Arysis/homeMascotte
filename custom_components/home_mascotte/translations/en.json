@@ -1,0 +1,33 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Welcome the mascot",
+        "description": "It will move between your screens and use Assist to understand you. You can choose its look from the Mascotte page."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "The mascot already lives here."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "mood": {
+        "name": "Mood",
+        "state": {
+          "idle": "Waiting",
+          "listen": "Listening",
+          "think": "Thinking",
+          "act": "Acting",
+          "talk": "Talking",
+          "doubt": "Unsure"
+        }
+      }
+    },
+    "select": {
+      "area": {
+        "name": "Area"
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Accueillir la mascotte",
+        "description": "Elle se déplacera entre tes écrans et utilisera Assist pour te comprendre. Son apparence se choisit dans la page Mascotte."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "La mascotte habite déjà ici."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "mood": {
+        "name": "Humeur",
+        "state": {
+          "idle": "Attend",
+          "listen": "Écoute",
+          "think": "Réfléchit",
+          "act": "Agit",
+          "talk": "Parle",
+          "doubt": "Hésite"
+        }
+      }
+    },
+    "select": {
+      "area": {
+        "name": "Pièce"
+      }
+    }
+  }
+}

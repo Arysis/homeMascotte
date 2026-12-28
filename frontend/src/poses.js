@@ -1,0 +1,79 @@
+// Ready-made animations. A pose is a set of offsets added to the rest position
+// of the named parts, so every mascot can play it and a missing part is ignored.
+// r = rotation (radians), p = position (fraction of its height), s = scale.
+
+const wave = (t, speed, phase = 0) => Math.sin(t * speed + phase);
+
+export const POSES = {
+  idle: (t) => ({
+    body: { p: [0, wave(t, 2) * 0.006, 0], r: [0, wave(t, 0.7) * 0.07, wave(t, 1) * 0.015], s: [1 - wave(t, 2) * 0.01, 1 + wave(t, 2) * 0.014, 1 - wave(t, 2) * 0.01] },
+    arm_l: { r: [0, 0, 0.08 + wave(t, 2) * 0.05] },
+    arm_r: { r: [0, 0, -0.08 - wave(t, 2) * 0.05] },
+  }),
+  listen: (t) => ({
+    body: { r: [0.1, 0, 0.13 + wave(t, 3) * 0.02], p: [0, 0, 0.03] },
+    arm_l: { r: [-0.3, 0, 2.1] },
+    eye_l: { s: [1.15, 1.18, 1] },
+    eye_r: { s: [1.15, 1.18, 1] },
+  }),
+  think: (t) => ({
+    body: { r: [-0.13, 0.12 + wave(t, 1.4) * 0.05, -0.06] },
+    eye_l: { p: [0, 0.02, 0] },
+    eye_r: { p: [0, 0.02, 0] },
+    arm_r: { r: [-1.9, 0, 0.75] },
+    mouth: { s: [0.7, 0.7, 1] },
+  }),
+  reach: (t) => ({
+    body: { r: [-0.1, 0.1, 0], s: [0.96, 1.07 + wave(t, 9) * 0.01, 0.96] },
+    leg_l: { r: [0.25, 0, 0] },
+    leg_r: { r: [0.25, 0, 0] },
+  }),
+  pull: () => ({
+    body: { r: [0.06, 0, 0], s: [1.09, 0.84, 1.09] },
+    eye_l: { s: [1.1, 0.35, 1] },
+    eye_r: { s: [1.1, 0.35, 1] },
+  }),
+  happy: (t) => {
+    const hop = Math.abs(wave(t, 7));
+    return {
+      root: { p: [0, hop * 0.16, 0] },
+      body: { r: [0, wave(t, 7) * 0.12, 0], s: [1.03 - hop * 0.05, 0.95 + hop * 0.1, 1.03 - hop * 0.05] },
+      arm_l: { r: [0, 0, 2.3 + wave(t, 14) * 0.25] },
+      arm_r: { r: [0, 0, -2.3 - wave(t, 14) * 0.25] },
+      leg_l: { r: [-hop * 0.5, 0, 0] },
+      leg_r: { r: [hop * 0.5, 0, 0] },
+    };
+  },
+  talk: (t) => ({
+    body: { r: [0.03 + wave(t, 5) * 0.03, wave(t, 1.6) * 0.1, wave(t, 2.5) * 0.03] },
+    arm_l: { r: [-0.4, 0, 0.45 + wave(t, 4) * 0.25] },
+    arm_r: { r: [-0.4, 0, -0.45 + wave(t, 4, 1) * 0.25] },
+  }),
+  doubt: (t) => ({
+    body: { r: [0.1, 0.1, -0.1 + wave(t, 1.5) * 0.03], p: [0, -0.01, 0] },
+    eye_l: { s: [1.05, 0.75, 1] },
+    eye_r: { s: [1.05, 0.75, 1] },
+    arm_l: { r: [0, 0, 0.7] },
+    mouth: { s: [0.75, -0.75, 1] },
+  }),
+  walk: (t) => ({
+    root: { p: [0, Math.abs(wave(t, 11)) * 0.045, 0] },
+    body: { r: [0.1, 0, wave(t, 11) * 0.07] },
+    leg_l: { r: [wave(t, 11) * 0.75, 0, 0], p: [0, Math.max(0, wave(t, 11, 1.5)) * 0.04, 0] },
+    leg_r: { r: [-wave(t, 11) * 0.75, 0, 0], p: [0, Math.max(0, -wave(t, 11, 1.5)) * 0.04, 0] },
+    arm_l: { r: [-wave(t, 11) * 0.7, 0, 0.15] },
+    arm_r: { r: [wave(t, 11) * 0.7, 0, -0.15] },
+  }),
+};
+
+export const MOOD_POSE = {
+  idle: "idle",
+  listen: "listen",
+  think: "think",
+  act: "idle",
+  talk: "talk",
+  doubt: "doubt",
+};
+
+// Parts the poses may move. "root" is the whole mascot.
+export const PARTS = ["body", "eye_l", "eye_r", "mouth", "arm_l", "arm_r", "leg_l", "leg_r"];

@@ -1,0 +1,13 @@
+{
+  "name": "home-mascotte-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "models": "node tools/build-models.mjs",
+    "build": "node tools/build-frontend.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}
