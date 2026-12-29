@@ -45,7 +45,18 @@ camera looks from the front, slightly from the right.
 | `spot_window` | empty node | Where it stands to look at the node named `window` |
 | `spot_1`, `spot_2`… | empty node | Where it likes to stroll |
 | `lamp…` | material | Shines when a light of the area is on |
-| `sky…` | material | Turns dark at night |
+| `sky…` | material | Pane of a window drawn on a plain wall: it becomes a hole. Put it just in front of the wall |
+
+### The outside
+
+The sky, the land, the rain and the snow are a 3D world of their own, all around the
+house. They are not part of the room, so any model gets them with nothing to prepare:
+
+- a real opening in a wall, a missing wall or see-through glass shows the outside;
+- a window painted on a solid wall needs a pane with a `sky…` material;
+- rain and snow never fall in the space taken by the model, nor in front of it.
+
+The sun and the moon cross the `sky…` panes, or the whole picture without any.
 
 Keep files light: the shipped ones weigh 0.2 to 0.5 MB, with no texture. The
 shipped models are drawn by `tools/build-models.mjs` (`npm run models`), which can

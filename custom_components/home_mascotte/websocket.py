@@ -95,6 +95,7 @@ def ws_call(
         vol.Required("type"): f"{DOMAIN}/choose",
         vol.Optional("mascot"): str,
         vol.Optional("wander"): bool,
+        vol.Optional("weather"): str,
         vol.Inclusive("area_id", "room"): str,
         vol.Inclusive("room", "room"): str,
     }
@@ -110,6 +111,8 @@ def ws_choose(
     try:
         if "wander" in msg:
             brain.async_set_wander(msg["wander"])
+        if "weather" in msg:
+            brain.async_set_weather(msg["weather"])
         if "mascot" in msg or "area_id" in msg:
             brain.async_choose(msg.get("mascot"), msg.get("area_id"), msg.get("room"))
     except ValueError as err:

@@ -323,3 +323,31 @@ async def test_sleeps_in_the_dark_and_wakes_with_the_light(hass, house, screen):
     )
     await hass.async_block_till_done()
     assert brain.mood == "idle"
+
+
+async def test_windows_follow_the_sun_and_the_weather(hass, house, screen):
+    """The outside comes from the house, and only changes are sent."""
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 20, "azimuth": 150})
+    hass.states.async_set("weather.a", "unavailable")
+    hass.states.async_set("weather.b", "rainy")
+    salon, _ = await house()
+    watcher, first = await screen(salon)
+    assert first["outside"] == {"elevation": 20, "azimuth": 150, "weather": "rainy"}
+    assert [w["id"] for w in first["weathers"]] == ["weather.a", "weather.b"]
+
+    hass.states.async_set("weather.b", "rainy", {"temperature": 4})
+    hass.states.async_set("weather.a", "snowy")
+    assert (await watcher.event())["outside"]["weather"] == "snowy"
+
+    _, events = await watcher.call(type=f"{DOMAIN}/choose", weather="weather.b")
+    assert events[-1]["outside"]["weather"] == "rainy"
+    result, _ = await watcher.call(type=f"{DOMAIN}/choose", weather="light.lampe")
+    assert not result["success"]
+
+
+async def test_windows_without_sun_or_weather(hass, house, screen):
+    """Nothing is required: the screens then show a fine day."""
+    salon, _ = await house()
+    _, first = await screen(salon)
+    assert first["outside"]["weather"] is None
+    assert first["weathers"] == []

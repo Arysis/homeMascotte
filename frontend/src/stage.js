@@ -180,6 +180,7 @@ export class Stage {
       this.house = message;
       this.scene = null;
     }
+    if (message.outside) this.outside = message.outside;
     if (message.decor) this.decor = message.decor;
     if (message.scene && (!this.scene || message.scene.n >= this.scene.n)) this.scene = message.scene;
     if (message.type === "snapshot") {
@@ -238,6 +239,7 @@ export class Stage {
     }
     this.player?.setInset(this.showInput ? 64 : 0);
     this.player?.setDecor(this.decor[this.areaId] ?? { light: false, night: false });
+    this.player?.setOutside(this.outside);
     this.player?.play({ ...scene, side: this.side() }, this.here);
     this.callButton.hidden = this.here;
     const there = this.house.areas.find((a) => a.id === scene.area_id)?.name;
@@ -313,6 +315,12 @@ export class Stage {
       el("h2", { textContent: t.wander }),
       choices([{ id: true, name: t.yes }, { id: false, name: t.no }], house.wander, (wander) => choose({ wander })),
     );
+    // With one weather entity there is nothing to choose.
+    if (house.weathers.length > 1)
+      this.panel.append(
+        el("h2", { textContent: t.weather }),
+        choices([{ id: "", name: t.auto }, ...house.weathers], house.weather, (weather) => choose({ weather })),
+      );
     if (this.onArea && house.areas.length)
       this.panel.append(el("h2", { textContent: t.room }), choices(house.areas, area?.id, (id) => this.onArea(id)));
   }

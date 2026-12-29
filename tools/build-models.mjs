@@ -155,7 +155,6 @@ function lamp(root, color, x = 0.52, z = 0.45) {
 function windowPane(root, x, y, w = 1.15, h = 1.3, frame = "#fff3df", curtain) {
   const g = node(root, "window", [x, y, -1.78]);
   add(g, new T.PlaneGeometry(w, h), mat("#9fd8ee", "sky", { roughness: 1 }), [0, 0, 0.012]);
-  add(g, ball(0.13), mat("#fff6d8", "moon", { roughness: 1 }), [w * 0.22, h * 0.2, 0.02], [0, 0, 0], [1, 1, 0.1]);
   for (const [px, py, sx, sy] of [[0, h / 2, w + 0.16, 0.09], [0, -h / 2, w + 0.26, 0.11], [w / 2, 0, 0.09, h], [-w / 2, 0, 0.09, h], [0, 0, 0.05, h], [0, 0.1, w, 0.05]])
     add(g, box(sx, sy, 0.12, 0.02), mat(frame), [px, py, 0.05]);
   if (curtain)
@@ -197,7 +196,7 @@ function livingRoom() {
   }
   add(sofa, box(0.42, 0.42, 0.16, 0.075), mat("#ffd166"), [-0.6, 0.84, -0.05], [-0.25, 0.2, 0.2]);
   add(sofa, box(0.38, 0.38, 0.15, 0.07), mat("#fff3df"), [0.62, 0.82, -0.05], [-0.25, -0.2, -0.12]);
-  windowPane(root, -1.5, 2.35, 1.2, 1.25, "#fff3df", "#ffd9a0");
+  windowPane(root, -1.45, 2.12, 1.55, 1.3, "#fff3df", "#ffd9a0");
   const shelf = node(root, "shelf", [2.05, 0, -1.45]);
   add(shelf, box(1.35, 0.62, 0.5, 0.04), mat("#8a5233"), [0, 0.43, 0]);
   for (const s of [1, -1]) {
@@ -243,7 +242,7 @@ function bedroom() {
   node(root, "spot_window", [0.1, 0, -1.2]);
   node(root, "spot_1", [-0.6, 0, 0.95]);
   node(root, "spot_2", [1.3, 0, 0.3]);
-  windowPane(root, 0.0, 2.35, 1.1, 1.2, "#ffe9e0", "#f7c6b8");
+  windowPane(root, -0.2, 2.15, 1.4, 1.3, "#ffe9e0", "#f7c6b8");
   picture(root, 1.75, 2.2, 0.6, 0.75, "#ffe9d6", [[0, 0.08, 0.19, "#ffd166"], [0, -0.26, 0.1, "#a4577a"]]);
   plant(root, 2.45, -1.2, "#ffd7cf", 0.95);
   lamp(root, "#ffe9d6");
@@ -253,7 +252,7 @@ function bedroom() {
 function neutral() {
   const root = shell("#e8cda6", "#d9ba8e", "#a9714a", "#fff6e6");
   add(root, tube(1.3, 1.3, 0.03, 48), mat("#fff1da"), [0.1, 0.016, 0.35]);
-  windowPane(root, -1.35, 2.35, 1.25, 1.25, "#fff6e6");
+  windowPane(root, -1.35, 2.1, 1.55, 1.35, "#fff6e6");
   plant(root, -2.35, -0.95, "#e0684b", 1.25);
   node(root, "spot_sit", [1.9, 0.6, -0.9]);
   node(root, "spot_window", [-1.2, 0, -1.2]);

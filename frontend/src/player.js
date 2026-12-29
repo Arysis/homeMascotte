@@ -1,11 +1,12 @@
 // The 3D stage: one room, and the mascot when the server gave it to this screen.
 import {
-  ACESFilmicToneMapping, AmbientLight, Box3, CatmullRomCurve3, Color, DirectionalLight,
+  ACESFilmicToneMapping, AmbientLight, Box2, Box3, CatmullRomCurve3, Color, DirectionalLight,
   Group, HemisphereLight, Mesh, MeshStandardMaterial, PCFShadowMap, PerspectiveCamera, PointLight,
-  Quaternion, Scene, SphereGeometry, TubeGeometry, Vector3, WebGLRenderer,
+  Quaternion, Scene, SphereGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { Life } from "./life.js";
+import { Outside } from "./outside.js";
 import { MOOD_POSE, PARTS, POSES } from "./poses.js";
 
 const loader = new GLTFLoader();
@@ -55,6 +56,11 @@ export class Player {
     this.renderer.shadowMap.type = PCFShadowMap;
     this.ratio = Math.min(devicePixelRatio || 1, 1.75);
 
+    // Two pictures in one: the world outside, then the room over it. Whatever the room
+    // leaves open shows the outside.
+    this.renderer.autoClear = false;
+    this.outside = new Outside();
+
     this.scene = new Scene();
     this.camera = new PerspectiveCamera(30, 1, 0.1, 40);
     this.sky = new HemisphereLight("#ffffff", "#c99a78", 1);
@@ -88,13 +94,13 @@ export class Player {
     this.present = false;
     this.decor = { light: false, night: false };
     this.lit = 0;
-    this.dark = 0;
     this.time = 0;
     this.anchor = { mascot: V(0, 0, 0.35), cord: V(0.52, 2.07, 0.45), lamp: V(0.52, 2, 0.45) };
     this.frames = { count: 0, since: 0 };
     this.visible = true;
     this.place = this.anchor.mascot.clone();
     this.places = [];
+    this.panes = [];
     this.life = new Life(this);
   }
 
@@ -125,6 +131,7 @@ export class Player {
     this.stop();
     this.disposed = true;
     for (const root of [this.room, this.actor, this.cord]) this.free(root);
+    this.outside.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
   }
@@ -172,6 +179,22 @@ export class Player {
     this.camera.lookAt(target);
     this.camera.setViewOffset(width, height, 0, inset / 2, width, height);
     this.edge = Math.min(3.4, distance * half * aspect + 0.7);
+    this.frameWindow();
+  }
+
+  // Tell the outside where the windows are in the picture, from -1 to 1.
+  frameWindow() {
+    this.camera.updateMatrixWorld(true);
+    const seen = new Box2();
+    for (const pane of this.panes) {
+      const { min, max } = new Box3().setFromObject(pane);
+      for (let i = 0; i < 8; i++) {
+        const p = V(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).project(this.camera);
+        seen.expandByPoint(new Vector2(p.x, p.y));
+      }
+    }
+    seen.intersect(new Box2(new Vector2(-1, -1), new Vector2(1, 1)));
+    this.outside.frame(this.camera, seen.isEmpty() ? null : seen);
   }
 
   setInset(inset) {
@@ -191,7 +214,7 @@ export class Player {
     }
     this.room = room;
     this.glow = [];
-    this.skies = [];
+    this.panes = [];
     room.traverse((o) => {
       if (!o.isMesh) return;
       o.castShadow = o.receiveShadow = true;
@@ -200,12 +223,18 @@ export class Player {
         this.glow.push(o.material);
         o.castShadow = false;
       }
-      if (name.startsWith("sky")) this.skies.push([o.material, o.material.color.clone()]);
-      if (name === "moon") this.moon = o;
+      if (name.startsWith("sky")) {
+        // A hole in the wall: drawn first, it hides the wall and shows the outside.
+        this.panes.push(o);
+        o.material.colorWrite = false;
+        o.renderOrder = -1;
+        o.castShadow = o.receiveShadow = false;
+      }
     });
     this.scene.add(room);
     room.updateMatrixWorld(true);
     const at = (name, fallback) => room.getObjectByName(name)?.getWorldPosition(V()) ?? fallback;
+    this.outside.house(new Box3().setFromObject(room));
     this.anchor.mascot = at("anchor_mascot", V(0, 0, 0.35));
     this.anchor.cord = at("anchor_cord", this.anchor.mascot.clone().add(V(0.52, 2.07, 0.1)));
     this.anchor.lamp = at("anchor_lamp", this.anchor.cord);
@@ -252,6 +281,10 @@ export class Player {
 
   setDecor(decor) {
     this.decor = decor;
+  }
+
+  setOutside(outside) {
+    this.outside.set({ ...outside, night: this.decor.night });
   }
 
   play(scene, present) {
@@ -330,13 +363,19 @@ export class Player {
   // One image
 
   step(dt) {
+    if (!this.width) return;
     this.time += dt;
     this.moveActor(dt);
     this.playAction(dt);
     this.pose(dt);
     this.hangCord(dt);
+    this.outside.update(dt);
     this.light(dt);
-    this.renderer.render(this.scene, this.camera);
+    const { renderer } = this;
+    renderer.clear();
+    this.outside.draw(renderer, dt);
+    renderer.clearDepth();
+    renderer.render(this.scene, this.camera);
   }
 
   moveActor(dt) {
@@ -528,30 +567,24 @@ export class Player {
     const waiting = this.action && !this.action.clicked && !["tug", "broken"].includes(this.action.step);
     const on = waiting ? this.action.from : this.decor.light;
     this.lit = damp(this.lit, on ? 1 : 0, 16, dt);
-    this.dark = damp(this.dark, this.decor.night ? 1 : 0, 2, dt);
-    const { lit, dark } = this;
+    // The room follows the light of the day, and darkens a little under the clouds.
+    const { dusk } = this.outside;
+    const { grey } = this.outside.now;
+    const dark = 1 - this.outside.day;
+    const { lit } = this;
     const mix = (day, night) => day + (night - day) * dark;
-    this.sky.color.set("#ffffff").lerp(new Color("#5a6cc0"), dark);
-    this.sky.intensity = mix(1.0, 0.6) + lit * 0.45;
+    const cover = 1 - grey * 0.4 * (1 - dark);
+    const flash = this.outside.flash * 0.6;
+    this.sky.color.set("#ffffff").lerp(new Color("#dfe8f5"), grey).lerp(new Color("#5a6cc0"), dark);
+    this.sky.intensity = mix(1.0, 0.6) * (0.55 + 0.45 * cover) + lit * 0.45 + flash;
     this.ambient.intensity = mix(0.25, 0.1) + lit * 0.2;
-    this.sun.color.set("#fff2dc").lerp(new Color("#8fa4ff"), dark);
-    this.sun.intensity = mix(1.7, 0.75) + lit * 0.45;
+    this.sun.color.set("#fff2dc").lerp(new Color("#e4ebf5"), grey * 0.8).lerp(new Color("#8fa4ff"), dark).lerp(new Color("#ff9d5c"), dusk * 0.75);
+    this.sun.intensity = mix(1.7, 0.75) * cover + lit * 0.45;
     this.bulb.intensity = lit * 9;
     for (const m of this.glow ?? []) {
       m.emissive.set("#ffd27a");
       m.emissiveIntensity = lit * 2.6;
       m.color.set("#fff1c9").lerp(new Color("#8d8496"), 1 - lit);
     }
-    for (const [m, day] of this.skies ?? []) {
-      m.color.copy(day).lerp(new Color("#1b2757"), dark);
-      m.emissive.copy(m.color);
-      m.emissiveIntensity = mix(0.55, 0.5);
-    }
-    if (this.moon) {
-      this.moon.material.emissive.set("#fff6d8");
-      this.moon.material.emissiveIntensity = 0.8;
-    }
-    this.scene.background ??= new Color();
-    this.scene.background.set("#e8d3b5").lerp(new Color("#1a1730"), dark * (1 - lit * 0.4));
   }
 }

@@ -39,6 +39,18 @@ exposée à Assist (Paramètres > Assistants vocaux > Exposer).
 - **Automatisations** : `select.mascotte_piece` déplace la mascotte et
   `sensor.mascotte_humeur` dit ce qu'elle fait.
 
+## Par la fenêtre
+
+La fenêtre du décor montre le vrai dehors : le soleil suit sa course du matin au soir, la
+nuit tombe à la bonne heure, et il pleut, neige ou tonne quand c'est le cas chez toi. La
+lumière de la pièce suit. C'est un décor : aucun chiffre n'est affiché.
+
+Le dehors est un monde 3D à part, autour de la maison : il marche avec tous les décors,
+les tiens compris.
+
+Il faut le soleil et une météo dans Home Assistant, présents dans la plupart des
+installations. S'il y a plusieurs météos, le bouton palette permet de choisir.
+
 ## Sa vie à elle
 
 - **De pièce en pièce** : toutes les 30 à 90 secondes, elle peut partir vers une autre

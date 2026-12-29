@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import conversation
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
+from homeassistant.components.weather import DOMAIN as WEATHER_DOMAIN
 from homeassistant.const import (
     ATTR_DOMAIN,
     ATTR_ENTITY_ID,
@@ -24,6 +25,8 @@ from homeassistant.const import (
     EVENT_STATE_CHANGED,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
 )
 from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.helpers import (
@@ -110,6 +113,7 @@ class Brain:
         self.mascot = catalog.DEFAULT_MASCOT
         self.rooms: dict[str, str] = {}
         self.wander = True
+        self.weather = ""
         self.models: dict[str, dict[str, catalog.Model]] = {}
         self._number = 0
         self._from: str | None = None
@@ -119,6 +123,7 @@ class Brain:
         self._screens: list[Screen] = []
         self._own_contexts: set[str] = set()
         self._decor: dict[str, dict[str, bool]] = {}
+        self._outside: dict[str, Any] = {}
         self._lights: dict[str, set[str]] | None = None
         self._unsub: list[Callable[[], None]] = []
         self._cancel_rest: Callable[[], None] | None = None
@@ -136,6 +141,7 @@ class Brain:
         self.mascot = saved.get("mascot", self.mascot)
         self.rooms = saved.get("rooms", {})
         self.wander = saved.get("wander", True)
+        self.weather = saved.get("weather", "")
         self.area_id = saved.get("area_id")
         if self.area_id not in self.areas:
             self.area_id = next(iter(self.areas), None)
@@ -151,6 +157,7 @@ class Brain:
         if async_subscribe_chat_logs is not None:
             self._unsub.append(async_subscribe_chat_logs(self.hass, self._on_chat))
         self._decor = self._read_decor()
+        self._outside = self._read_outside()
         self._plan_life()
 
     @callback
@@ -181,6 +188,7 @@ class Brain:
                 "rooms": self.rooms,
                 "area_id": self.area_id,
                 "wander": self.wander,
+                "weather": self.weather,
             },
             1,
         )
@@ -220,6 +228,12 @@ class Brain:
             "version": VERSION,
             "scene": self.scene(),
             "decor": self._decor,
+            "outside": self._outside,
+            "weather": self.weather,
+            "weathers": [
+                {"id": state.entity_id, "name": state.name}
+                for state in self.hass.states.async_all(WEATHER_DOMAIN)
+            ],
             "wander": self.wander,
             "mascot": (
                 mascots.get(self.mascot) or mascots[catalog.DEFAULT_MASCOT]
@@ -357,6 +371,16 @@ class Brain:
         self._save()
         self._broadcast(self.snapshot())
         async_dispatcher_send(self.hass, SIGNAL_SCENE)
+
+    @callback
+    def async_set_weather(self, entity_id: str) -> None:
+        """Choose the weather seen through the windows ("" goes back to auto)."""
+        if entity_id and not entity_id.startswith(f"{WEATHER_DOMAIN}."):
+            raise ValueError(f"Not a weather entity: {entity_id}")
+        self.weather = entity_id
+        self._save()
+        self._outside = self._read_outside()
+        self._broadcast(self.snapshot())
 
     @callback
     def async_choose(
@@ -530,6 +554,8 @@ class Brain:
     def _on_state(self, event: Event) -> None:
         """Pull the cord when a light really changed, and keep the decor true."""
         entity_id: str = event.data[ATTR_ENTITY_ID]
+        if entity_id == SUN or entity_id.startswith(f"{WEATHER_DOMAIN}."):
+            self._refresh_outside()
         if entity_id != SUN and not entity_id.startswith(f"{LIGHT_DOMAIN}."):
             return
         new = event.data["new_state"]
@@ -598,6 +624,30 @@ class Brain:
             }
             for area_id in self.areas
         }
+
+    def _read_outside(self) -> dict[str, Any]:
+        """Return the real sun and weather of the house, for the windows."""
+        states = self.hass.states
+        sun = states.get(SUN)
+        attributes = sun.attributes if sun else {}
+        condition = None
+        chosen = states.get(self.weather) if self.weather else None
+        for state in (chosen, *states.async_all(WEATHER_DOMAIN)):
+            if state and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                condition = state.state
+                break
+        return {
+            "elevation": attributes.get("elevation"),
+            "azimuth": attributes.get("azimuth"),
+            "weather": condition,
+        }
+
+    @callback
+    def _refresh_outside(self) -> None:
+        outside = self._read_outside()
+        if outside != self._outside:
+            self._outside = outside
+            self._broadcast({"type": "outside", "outside": outside})
 
     @callback
     def _refresh_decor(self) -> None:
