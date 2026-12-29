@@ -3,7 +3,7 @@
 from enum import StrEnum
 
 DOMAIN = "home_mascotte"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 URL_BASE = f"/{DOMAIN}"
 URL_USER = f"/{DOMAIN}_user"

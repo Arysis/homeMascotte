@@ -488,13 +488,15 @@ export class Player {
     // Blink, and move the lips.
     const blink = !calm && name !== "sleep" && name !== "stretch" && this.time % 4.3 < 0.13 ? 0.08 : 1;
     for (const eye of ["eye_l", "eye_r"]) if (this.parts[eye]) this.parts[eye].node.scale.y *= blink;
-    const talking = this.mood === "talk" && !this.holding;
+    // The mouth follows the voice; without sound, it pretends.
+    const voice = this.speaker?.level ?? null;
+    const talking = voice === null ? this.mood === "talk" && !this.holding : voice > 0.06;
     const cheer = name === "happy";
     const { mouth_smile: smile, mouth_open: open } = this.parts;
     if (open && smile) {
       open.node.visible = talking || cheer;
       smile.node.visible = !open.node.visible;
-      open.node.scale.y = open.s.y * (cheer ? 1 : 0.45 + 0.55 * Math.abs(Math.sin(this.time * 9) * Math.sin(this.time * 5.3)));
+      open.node.scale.y = open.s.y * (voice !== null ? 0.35 + 0.8 * voice : cheer ? 1 : 0.45 + 0.55 * Math.abs(Math.sin(this.time * 9) * Math.sin(this.time * 5.3)));
     }
     this.reach(q, dt);
   }

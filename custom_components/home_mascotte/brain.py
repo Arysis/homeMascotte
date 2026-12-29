@@ -5,7 +5,7 @@ Screens never decide anything. They receive a numbered scene and play it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterable, Callable
 from dataclasses import dataclass, field
 import logging
 from pathlib import Path
@@ -38,7 +38,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
-from . import catalog
+from . import catalog, voice as voices
 from .const import (
     CONFIRM_TIMEOUT,
     DOMAIN,
@@ -108,6 +108,9 @@ class Brain:
         self.entry = entry
         self.mood = Mood.IDLE
         self.text: str | None = None
+        self.problem: str | None = None
+        self.speech: dict[str, Any] | None = None
+        self.voice: dict[str, str] = {}
         self.gesture: Gesture | None = None
         self.area_id: str | None = None
         self.mascot = catalog.DEFAULT_MASCOT
@@ -120,6 +123,8 @@ class Brain:
         self._rush = False
         self._last_attention = monotonic()
         self._gesture_number = 0
+        self._speech_number = 0
+        self._heard: str | None = None
         self._screens: list[Screen] = []
         self._own_contexts: set[str] = set()
         self._decor: dict[str, dict[str, bool]] = {}
@@ -142,6 +147,7 @@ class Brain:
         self.rooms = saved.get("rooms", {})
         self.wander = saved.get("wander", True)
         self.weather = saved.get("weather", "")
+        self.voice = saved.get("voice", {})
         self.area_id = saved.get("area_id")
         if self.area_id not in self.areas:
             self.area_id = next(iter(self.areas), None)
@@ -189,6 +195,7 @@ class Brain:
                 "area_id": self.area_id,
                 "wander": self.wander,
                 "weather": self.weather,
+                "voice": self.voice,
             },
             1,
         )
@@ -212,6 +219,8 @@ class Brain:
             "rush": self._rush,
             "mood": self.mood,
             "text": self.text,
+            "problem": self.problem,
+            "speech": self.speech,
             "gesture": self.gesture.as_dict() if self.gesture else None,
         }
 
@@ -235,6 +244,7 @@ class Brain:
                 for state in self.hass.states.async_all(WEATHER_DOMAIN)
             ],
             "wander": self.wander,
+            "voice": self.voice,
             "mascot": (
                 mascots.get(self.mascot) or mascots[catalog.DEFAULT_MASCOT]
             ).as_dict(),
@@ -324,17 +334,96 @@ class Brain:
         finally:
             self._own_contexts.discard(context.id)
         speech = result.response.speech.get("plain", {}).get("speech", "")
-        if async_subscribe_chat_logs is None:
-            self._talk(speech)
+        self._talk(speech, aloud=True)
         return speech
+
+    async def async_listen(
+        self,
+        stream: AsyncIterable[bytes],
+        area_id: str,
+        context: Context,
+        *,
+        wake: bool,
+        conversation_id: str | None = None,
+        on_event: Callable[[str], None],
+    ) -> dict[str, Any]:
+        """Hear a request in an area, after the wake word or right away."""
+        attentive = False
+        result: dict[str, Any] = {"error": None, "again": False}
+
+        @callback
+        def attend() -> None:
+            nonlocal attentive
+            attentive = True
+            self._last_attention = monotonic()
+            self._move(area_id, rush=True)
+            self._set_mood(Mood.LISTEN)
+            on_event("listening")
+
+        @callback
+        def follow(event: str, data: dict[str, Any]) -> None:
+            if (
+                event == "wake_word-end"
+                and data.get("wake_word_output")
+                or event == "stt-start"
+                and not attentive
+            ):
+                attend()
+            elif event == "stt-vad-end":
+                on_event("heard")
+                self._set_mood(Mood.THINK)
+            elif event == "stt-end":
+                on_event("heard")
+                self._heard = data["stt_output"]["text"]
+                self._set_mood(Mood.THINK, self._heard)
+            elif event == "intent-end":
+                output = data["intent_output"]
+                result["again"] = output.get("continue_conversation", False)
+                result["conversation_id"] = output.get("conversation_id")
+                speech = output["response"].get("speech", {})
+                self._heard = None
+                self._talk(speech.get("plain", {}).get("speech", ""), aloud=True)
+            elif event == "error":
+                result["error"] = voices.ERRORS.get(data.get("code", ""), "failed")
+
+        self._own_contexts.add(context.id)
+        finished = False
+        try:
+            await voices.async_run(
+                self.hass,
+                stream,
+                follow,
+                wake=wake,
+                context=context,
+                conversation_id=conversation_id,
+                device_id=self._screen_device(area_id),
+            )
+            finished = True
+        finally:
+            self._own_contexts.discard(context.id)
+            self._heard = None
+            if not finished and attentive and self.mood in (Mood.LISTEN, Mood.THINK):
+                self._set_mood(Mood.IDLE)
+        if result["error"] and attentive:
+            self._set_mood(Mood.DOUBT, problem=result["error"])
+            self._rest_after(4)
+        return result
+
+    @callback
+    def async_spoken(self, speech_id: int) -> None:
+        """The screen has finished saying a text."""
+        if not self.speech or self.speech["id"] != speech_id:
+            return
+        self.speech = None
+        self._last_attention = monotonic()
+        # While a device has not confirmed yet, the confirmation decides what follows.
+        if self.mood is Mood.TALK and self._cancel_confirm is None:
+            self._rest_after(1.5)
 
     def _agent_id(self) -> str | None:
         """Return the agent of the preferred Assist pipeline."""
-        if "assist_pipeline" not in self.hass.config.components:
-            return None
-        from homeassistant.components import assist_pipeline
-
-        return assist_pipeline.async_get_pipeline(self.hass).conversation_engine
+        pipeline = voices.async_pipeline(self.hass)
+        return pipeline.conversation_engine if pipeline else None
 
     def _screen_device(self, area_id: str) -> str:
         """Return the device that stands for the mascot in an area.
@@ -383,6 +472,17 @@ class Brain:
         self._broadcast(self.snapshot())
 
     @callback
+    def async_set_voice(self, voice: dict[str, str], sample: str = "") -> None:
+        """Choose the voice ({} is the one of Assist), and let it be heard."""
+        voices.async_validate(self.hass, voice)
+        self.voice = voice
+        self._save()
+        self._broadcast(self.snapshot())
+        if sample:
+            self._last_attention = monotonic()
+            self._talk(sample, aloud=True)
+
+    @callback
     def async_choose(
         self, mascot: str | None, area_id: str | None, room: str | None
     ) -> None:
@@ -422,10 +522,20 @@ class Brain:
             setattr(self, name, None)
 
     @callback
-    def _set_mood(self, mood: Mood, text: str | None = None) -> None:
+    def _set_mood(
+        self,
+        mood: Mood,
+        text: str | None = None,
+        *,
+        problem: str | None = None,
+        speech: dict[str, Any] | None = None,
+    ) -> None:
         self._cancel_timer("_cancel_rest")
         self.mood = mood
         self.text = text
+        self.problem = problem
+        # Any other mood cuts the speech short.
+        self.speech = speech
         self._send_scene()
 
     @callback
@@ -440,11 +550,21 @@ class Brain:
         self._cancel_rest = async_call_later(self.hass, seconds, rest)
 
     @callback
-    def _talk(self, text: str) -> None:
-        self._set_mood(Mood.TALK, text)
+    def _talk(self, text: str, *, aloud: bool = False) -> None:
+        speech = None
+        if aloud and (url := voices.async_speech(self.hass, text, self.voice)):
+            self._speech_number += 1
+            speech = {"id": self._speech_number, "url": url}
+        self._set_mood(Mood.TALK, text, speech=speech)
         # While a light has not confirmed yet, the confirmation decides what follows.
         if self._cancel_confirm is None:
-            self._rest_after(max(3.0, len(text) / 13))
+            self._rest_after(self._talk_time())
+
+    def _talk_time(self) -> float:
+        """Return how long the text stays, in seconds."""
+        seconds = max(3.0, len(self.text or "") / 13)
+        # Aloud, the screen tells when it is over: this is only for lost screens.
+        return seconds * 2 + 10 if self.speech else seconds
 
     @callback
     def _on_chat(self, _conversation_id: str, event: str, data: dict[str, Any]) -> None:
@@ -453,13 +573,13 @@ class Brain:
             # Some versions add the request before announcing the conversation.
             content = (data.get("chat_log", {}).get("content") or [{}])[-1]
             if content.get("role") == "user" and self.mood is not Mood.THINK:
-                self._set_mood(Mood.THINK)
+                self._set_mood(Mood.THINK, self._heard)
             return
         if event != "content_added":
             return
         content = data.get("content", {})
         if content.get("role") == "user":
-            self._set_mood(Mood.THINK)
+            self._set_mood(Mood.THINK, self._heard)
         elif (
             content.get("role") == "assistant"
             and content.get("content")
@@ -570,7 +690,7 @@ class Brain:
             self._cancel_timer("_cancel_confirm")
             gesture.step = Step.PULL
             self._send_scene()
-            self._rest_after(max(3.0, len(self.text or "") / 13))
+            self._rest_after(self._talk_time())
         self._refresh_decor()
 
     @callback

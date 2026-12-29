@@ -5,7 +5,16 @@ from pathlib import Path
 
 import homeassistant
 
-COMPONENTS = ("assist_pipeline", "conversation", "frontend", "http")
+COMPONENTS = (
+    "assist_pipeline",
+    "conversation",
+    "ffmpeg",
+    "frontend",
+    "http",
+    "stt",
+    "tts",
+    "wake_word",
+)
 PINNED = ("habluetooth", "bluetooth-adapters", "bleak", "dbus-fast")
 
 root = Path(homeassistant.__file__).parent

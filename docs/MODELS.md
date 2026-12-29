@@ -23,7 +23,7 @@ the origin of an arm at the shoulder.
 |---|---|
 | `body` | Everything above the legs. Parent of the face and the arms |
 | `eye_l`, `eye_r` | Eyes (they blink) |
-| `mouth` | Mouth, holding `mouth_smile` (at rest) and `mouth_open` (talking) |
+| `mouth` | Mouth, holding `mouth_smile` (at rest) and `mouth_open` (talking, it follows the voice) |
 | `arm_l`, `arm_r` | Arms. `l` is the mascot's left, at +X |
 | `hand_l`, `hand_r` | Inside the arm, where the cord is held |
 | `leg_l`, `leg_r` | Legs, outside `body` |

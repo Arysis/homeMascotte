@@ -1,0 +1,1 @@
+var t=class extends AudioWorkletProcessor{constructor(){super(),this.packet=new Int16Array(2048),this.filled=0}process([e]){for(let s of e[0]??[])this.packet[this.filled++]=Math.max(-1,Math.min(1,s))*32767,!(this.filled<this.packet.length)&&(this.port.postMessage(this.packet),this.filled=0);return!0}};registerProcessor("home-mascotte-recorder",t);
