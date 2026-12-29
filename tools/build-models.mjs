@@ -209,7 +209,8 @@ function livingRoom() {
   add(shelf, tube(0.1, 0.07, 0.26), mat("#fff3df"), [0.35, 0.87, 0]);
   add(shelf, ball(0.17), mat("#57b374"), [0.35, 1.12, 0], [0, 0, 0], [1, 0.9, 1]);
   node(root, "spot_sit", [-1.15, 0.67, -0.86]);
-  node(root, "spot_window", [0.05, 0, -1.1]);
+  node(root, "spot_window", [0.5, 0, -1.1]);
+  node(root, "anchor_crank", [-0.12, 0, -1.3]);
   node(root, "spot_1", [-0.95, 0, 0.75]);
   node(root, "spot_2", [1.35, 0, 0.15]);
   picture(root, 2.05, 2.15, 0.85, 0.65, "#ffe3b8", [[-0.12, -0.05, 0.2, "#f0674a"], [0.16, 0.08, 0.14, "#2f8f94"]]);
@@ -240,6 +241,7 @@ function bedroom() {
   node(root, "spot_sleep", [-1.3, 0.66, 0.2]);
   node(root, "spot_sit", [-1.25, 0.66, 0.5]);
   node(root, "spot_window", [0.1, 0, -1.2]);
+  node(root, "anchor_crank", [0.78, 0, -1.35]);
   node(root, "spot_1", [-0.6, 0, 0.95]);
   node(root, "spot_2", [1.3, 0, 0.3]);
   windowPane(root, -0.2, 2.15, 1.4, 1.3, "#ffe9e0", "#f7c6b8");
@@ -256,6 +258,7 @@ function neutral() {
   plant(root, -2.35, -0.95, "#e0684b", 1.25);
   node(root, "spot_sit", [1.9, 0.6, -0.9]);
   node(root, "spot_window", [-1.2, 0, -1.2]);
+  node(root, "anchor_crank", [-0.3, 0, -1.3]);
   node(root, "spot_1", [-0.95, 0, 0.6]);
   node(root, "spot_2", [1.25, 0, 0.4]);
   add(root, box(0.9, 0.46, 0.9, 0.12), mat("#3c8f9b"), [2, 0.24, -0.95]);

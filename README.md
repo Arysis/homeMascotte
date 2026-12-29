@@ -1,13 +1,14 @@
 # Home Mascotte
 
 Une petite mascotte en 3D qui vit sur les écrans de la maison. On lui demande
-quelque chose, elle le fait : pour allumer la lumière, elle tire le fil de la lampe.
+quelque chose, elle le fait : pour allumer la lumière, elle tire le fil de la lampe ;
+pour ouvrir les volets, elle tourne une manivelle.
 
 *English summary: a single 3D mascot that lives on your Home Assistant screens and
 acts out what Assist does. Code and [model guide](docs/MODELS.md) are in English.*
 
-Demandes à la voix ou par écrit, geste pour les lampes, et une mascotte qui vit
-toute seule.
+Demandes à la voix ou par écrit, gestes pour les lampes et les volets, et une mascotte
+qui vit toute seule.
 
 ## Installer
 
@@ -74,6 +75,15 @@ les tiens compris.
 Il faut le soleil et une météo dans Home Assistant, présents dans la plupart des
 installations. S'il y a plusieurs météos, le bouton palette permet de choisir.
 
+## Les volets
+
+« Ouvre les volets », « ferme les volets », « ouvre les volets à 50 % » : elle va à la
+manivelle et la tourne, et le volet du décor suit la vraie position du tien. Volets,
+stores et rideaux comptent ; portes de garage et portails, non.
+
+Il faut que le volet soit exposé à Assist et rangé dans la pièce de l'écran. Un volet
+bougé à la main ou par une automatisation bouge aussi dans le décor, sans la mascotte.
+
 ## Sa vie à elle
 
 - **De pièce en pièce** : toutes les 30 à 90 secondes, elle peut partir vers une autre
@@ -91,7 +101,8 @@ installations. S'il y a plusieurs météos, le bouton palette permet de choisir.
 Home Assistant décide, les écrans jouent. L'intégration confie la demande à Assist,
 guette la commande envoyée à la lampe, puis attend que la lampe ait vraiment changé
 avant de faire tirer le fil. Sans confirmation au bout de 3 secondes, le fil reste
-dans la main de la mascotte.
+dans la main de la mascotte. Un volet est plus lent : elle attend sa réponse jusqu'à
+45 secondes. Un moteur qui ne répond jamais (radio à sens unique) est cru sur parole.
 
 ## Développer
 

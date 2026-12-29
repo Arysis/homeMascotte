@@ -265,3 +265,17 @@ async def test_a_new_request_cuts_the_speech(hass, assist, screen):
     assert scenes(events)[-1]["speech"]
     _, events = await listen(watcher, salon, until=("listening",), sound=None)
     assert scenes(events)[0]["speech"] is None
+
+
+async def test_speaks_while_the_shutter_moves(hass, assist, screen):
+    """The sentence ends long before the crank: it goes on turning in silence."""
+    salon, *_ = await assist()
+    watcher, _ = await screen(salon)
+    brain = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
+    hass.states.async_set("cover.volet", "closed", {"current_position": 0})
+    brain._grab_crank(["cover.volet"], 100)
+    brain._talk("J'ouvre", aloud=True)
+    assert brain.speech
+    await watcher.call(type=f"{DOMAIN}/spoken", speech_id=brain.speech["id"])
+    await later(hass, 2)
+    assert (brain.mood, brain.gesture.type) == ("act", "crank")

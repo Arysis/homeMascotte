@@ -14,6 +14,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import conversation
+from homeassistant.components.cover import ATTR_CURRENT_POSITION, DOMAIN as COVER_DOMAIN
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
 from homeassistant.components.weather import DOMAIN as WEATHER_DOMAIN
 from homeassistant.const import (
@@ -28,7 +29,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import Context, Event, HomeAssistant, callback
+from homeassistant.core import Context, Event, HomeAssistant, State, callback
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -41,6 +42,7 @@ from homeassistant.helpers.storage import Store
 from . import catalog, voice as voices
 from .const import (
     CONFIRM_TIMEOUT,
+    COVER_TIMEOUT,
     DOMAIN,
     LOST_DELAY,
     SIGNAL_SCENE,
@@ -51,6 +53,7 @@ from .const import (
     Mood,
     Step,
 )
+from .covers import Covers, asked_position, direction, silent
 
 if TYPE_CHECKING:
     from . import MascotteConfigEntry
@@ -69,6 +72,7 @@ except ImportError:
 _LOGGER = logging.getLogger(__name__)
 
 SUN = "sun.sun"
+FOLLOWED = (LIGHT_DOMAIN, COVER_DOMAIN)
 EXPECTED = {"turn_on": STATE_ON, "turn_off": STATE_OFF}
 
 
@@ -82,20 +86,22 @@ class Screen:
 
 @dataclass(slots=True)
 class Gesture:
-    """The cord being pulled."""
+    """The cord being pulled, or the crank being turned."""
 
     id: int
-    expected: str
+    expected: str | int  # state of a light, or position of a cover
     step: Step = Step.GRAB
     entities: set[str] = field(default_factory=set)
+    type: str = "cord"
+    on: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         """Return the gesture for the screens."""
         return {
             "id": self.id,
-            "type": "cord",
+            "type": self.type,
             "step": self.step,
-            "on": self.expected == STATE_ON,
+            "on": self.on,
         }
 
 
@@ -127,9 +133,10 @@ class Brain:
         self._heard: str | None = None
         self._screens: list[Screen] = []
         self._own_contexts: set[str] = set()
-        self._decor: dict[str, dict[str, bool]] = {}
+        self._decor: dict[str, dict[str, Any]] = {}
         self._outside: dict[str, Any] = {}
-        self._lights: dict[str, set[str]] | None = None
+        self._covers = Covers(hass)
+        self._members: dict[tuple[str, str], set[str]] | None = None
         self._unsub: list[Callable[[], None]] = []
         self._cancel_rest: Callable[[], None] | None = None
         self._cancel_confirm: Callable[[], None] | None = None
@@ -333,6 +340,8 @@ class Brain:
             raise
         finally:
             self._own_contexts.discard(context.id)
+        if result.response.error_code and self.gesture:
+            self._on_refused()
         speech = result.response.speech.get("plain", {}).get("speech", "")
         self._talk(speech, aloud=True)
         return speech
@@ -380,7 +389,10 @@ class Brain:
                 output = data["intent_output"]
                 result["again"] = output.get("continue_conversation", False)
                 result["conversation_id"] = output.get("conversation_id")
-                speech = output["response"].get("speech", {})
+                response = output["response"]
+                if response.get("response_type") == "error" and self.gesture:
+                    self._on_refused()
+                speech = response.get("speech", {})
                 self._heard = None
                 self._talk(speech.get("plain", {}).get("speech", ""), aloud=True)
             elif event == "error":
@@ -416,8 +428,7 @@ class Brain:
             return
         self.speech = None
         self._last_attention = monotonic()
-        # While a device has not confirmed yet, the confirmation decides what follows.
-        if self.mood is Mood.TALK and self._cancel_confirm is None:
+        if self.mood is Mood.TALK and not self._suspended:
             self._rest_after(1.5)
 
     def _agent_id(self) -> str | None:
@@ -543,6 +554,10 @@ class Brain:
         @callback
         def rest(_now: Any) -> None:
             self._cancel_rest = None
+            if self._cancel_confirm:
+                # Done talking, but the shutter is still on its way.
+                self._set_mood(Mood.ACT)
+                return
             self.gesture = None
             self._set_mood(Mood.IDLE)
 
@@ -556,9 +571,18 @@ class Brain:
             self._speech_number += 1
             speech = {"id": self._speech_number, "url": url}
         self._set_mood(Mood.TALK, text, speech=speech)
-        # While a light has not confirmed yet, the confirmation decides what follows.
-        if self._cancel_confirm is None:
+        if not self._suspended:
             self._rest_after(self._talk_time())
+
+    @property
+    def _suspended(self) -> bool:
+        """Return whether a lamp has yet to confirm: that decides what follows.
+
+        A shutter takes much longer than a sentence, so it does not count.
+        """
+        return self._cancel_confirm is not None and not (
+            self.gesture and self.gesture.type == "crank"
+        )
 
     def _talk_time(self) -> float:
         """Return how long the text stays, in seconds."""
@@ -629,7 +653,7 @@ class Brain:
             self._move(min(watched))
             self._send_scene()
 
-    # Lights
+    # Lights and shutters
 
     def _asked_to_assist(self, event: Event) -> bool:
         """Tell a request made to Assist from an automation or a wall switch."""
@@ -640,15 +664,24 @@ class Brain:
 
     @callback
     def _on_service(self, event: Event) -> None:
-        """Grab the cord as soon as Assist acts on a light."""
-        if event.data[ATTR_DOMAIN] not in (LIGHT_DOMAIN, "homeassistant"):
+        """Grab the cord or the crank as soon as Assist acts."""
+        domain = event.data[ATTR_DOMAIN]
+        if domain not in (LIGHT_DOMAIN, COVER_DOMAIN, "homeassistant"):
             return
-        expected = EXPECTED.get(event.data[ATTR_SERVICE])
-        if expected is None or not self._asked_to_assist(event):
+        if not self._asked_to_assist(event):
             return
-        targets = event.data[ATTR_SERVICE_DATA].get(ATTR_ENTITY_ID) or []
+        data = event.data[ATTR_SERVICE_DATA]
+        targets = data.get(ATTR_ENTITY_ID) or []
         if isinstance(targets, str):
             targets = [targets]
+        if domain == COVER_DOMAIN:
+            position = asked_position(event.data[ATTR_SERVICE], data)
+            if position is not None:
+                self._grab_crank(targets, position)
+            return
+        expected = EXPECTED.get(event.data[ATTR_SERVICE])
+        if expected is None:
+            return
         waiting = {
             entity_id
             for entity_id in targets
@@ -656,91 +689,207 @@ class Brain:
             and (state := self.hass.states.get(entity_id))
             and state.state != expected
         }
+        if waiting:
+            self._grab("cord", expected, waiting, expected == STATE_ON)
+
+    @callback
+    def _grab_crank(self, targets: list[str], position: int) -> None:
+        """Walk to the crank, if a shutter has some way to go."""
+        covers = self._covers
+        states = [state for i in targets if (state := covers.get(i))]
+        waiting = {
+            state.entity_id
+            for state in states
+            if silent(state) or not covers.arrived(state, position)
+        }
         if not waiting:
             return
+        now = sum(covers.position(state) for state in states) / len(states)
+        opening = position > now or position == now > 50
+        # Nothing to wait for when no one will answer.
+        slow = any(
+            state.entity_id in waiting
+            and not silent(state)
+            and state.state != STATE_UNAVAILABLE
+            for state in states
+        )
+        self._grab(
+            "crank",
+            position,
+            waiting,
+            opening,
+            timeout=COVER_TIMEOUT if slow else CONFIRM_TIMEOUT,
+        )
+
+    @callback
+    def _grab(
+        self,
+        kind: str,
+        expected: str | int,
+        waiting: set[str],
+        on: bool,
+        *,
+        timeout: float = CONFIRM_TIMEOUT,
+    ) -> None:
         current = self.gesture
-        if current and current.expected == expected and self._cancel_confirm:
+        if (
+            current
+            and (current.type, current.expected) == (kind, expected)
+            and self._cancel_confirm
+        ):
             current.entities |= waiting
+            if timeout > CONFIRM_TIMEOUT:
+                self._confirm_within(timeout)
             return
         self._gesture_number += 1
-        self.gesture = Gesture(self._gesture_number, expected, entities=waiting)
-        self._cancel_timer("_cancel_confirm")
-        self._cancel_confirm = async_call_later(
-            self.hass, CONFIRM_TIMEOUT, self._on_timeout
+        self.gesture = Gesture(
+            self._gesture_number, expected, entities=waiting, type=kind, on=on
         )
+        self._confirm_within(timeout)
         self._set_mood(Mood.ACT, self.text)
 
     @callback
+    def _confirm_within(self, seconds: float) -> None:
+        self._cancel_timer("_cancel_confirm")
+        self._cancel_confirm = async_call_later(self.hass, seconds, self._on_timeout)
+
+    @callback
     def _on_state(self, event: Event) -> None:
-        """Pull the cord when a light really changed, and keep the decor true."""
+        """Finish the gesture when the house really changed, and keep the decor true."""
         entity_id: str = event.data[ATTR_ENTITY_ID]
         if entity_id == SUN or entity_id.startswith(f"{WEATHER_DOMAIN}."):
             self._refresh_outside()
-        if entity_id != SUN and not entity_id.startswith(f"{LIGHT_DOMAIN}."):
+        if entity_id != SUN and entity_id.split(".")[0] not in FOLLOWED:
             return
         new = event.data["new_state"]
         gesture = self.gesture
         if (
+            gesture
+            and gesture.type == "crank"
+            and self._cancel_confirm
+            and entity_id in gesture.entities
+        ):
+            self._follow_cover(gesture, event.data["old_state"], new)
+        elif (
             gesture
             and gesture.step is Step.GRAB
             and entity_id in gesture.entities
             and new
             and new.state == gesture.expected
         ):
-            self._cancel_timer("_cancel_confirm")
-            gesture.step = Step.PULL
-            self._send_scene()
-            self._rest_after(self._talk_time())
+            self._succeed(Step.PULL)
         self._refresh_decor()
 
     @callback
+    def _succeed(self, step: Step) -> None:
+        self._cancel_timer("_cancel_confirm")
+        self.gesture.step = step
+        self._send_scene()
+        self._rest_after(self._talk_time())
+
+    @callback
+    def _follow_cover(
+        self, gesture: Gesture, old: State | None, new: State | None
+    ) -> None:
+        """Turn the crank as long as a cover moves."""
+        covers = self._covers
+        if new is None or new.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return
+        # Someone may stop it on the way: that is an end too.
+        way = 1 if gesture.on else -1
+        stopped = direction(old) == way and not direction(new)
+        if stopped or covers.arrived(new, gesture.expected):
+            gesture.entities.discard(new.entity_id)
+        elif (
+            direction(new) != way
+            and old
+            and old.attributes.get(ATTR_CURRENT_POSITION)
+            == new.attributes.get(ATTR_CURRENT_POSITION)
+        ):
+            return
+        if not gesture.entities:
+            self._last_attention = monotonic()
+            self._succeed(Step.DONE)
+            return
+        self._confirm_within(COVER_TIMEOUT)
+        if gesture.step is Step.GRAB:
+            gesture.step = Step.TURN
+            self._send_scene()
+
+    @callback
     def _on_timeout(self, _now: Any) -> None:
-        """No light answered: the cord stays in the mascot's hand."""
+        """Nothing answered: the cord or the crank stays in the mascot's hand."""
         self._cancel_confirm = None
-        if self.gesture:
-            _LOGGER.debug("No confirmation from %s", self.gesture.entities)
-            self.gesture.step = Step.FAIL
-            self._set_mood(Mood.DOUBT)
-            self._rest_after(5)
+        gesture = self.gesture
+        if not gesture:
+            return
+        if gesture.type == "crank":
+            for entity_id in list(gesture.entities):
+                state = self._covers.get(entity_id)
+                if state and silent(state):
+                    self._covers.believe(entity_id, gesture.expected)
+                    gesture.entities.discard(entity_id)
+            # It moved, then stopped talking: good enough.
+            if not gesture.entities or gesture.step is Step.TURN:
+                self._succeed(Step.DONE)
+                self._refresh_decor()
+                return
+        _LOGGER.debug("No confirmation from %s", gesture.entities)
+        self._fail()
+
+    @callback
+    def _on_refused(self) -> None:
+        """Assist could not do it: no need to wait for the shutter."""
+        if self.gesture.type == "crank" and self.gesture.step is Step.GRAB:
+            self._cancel_timer("_cancel_confirm")
+            self._fail()
+
+    @callback
+    def _fail(self) -> None:
+        self.gesture.step = Step.FAIL
+        self._set_mood(Mood.DOUBT)
+        self._rest_after(5)
 
     # Decor
 
     @callback
     def _on_registry(self, event: Event) -> None:
-        self._lights = None
+        self._members = None
         self._refresh_decor()
         if event.event_type == ar.EVENT_AREA_REGISTRY_UPDATED:
             if self.area_id not in self.areas:
                 self.area_id = next(iter(self.areas), None)
             self._broadcast(self.snapshot())
 
-    def _lights_by_area(self) -> dict[str, set[str]]:
-        if self._lights is None:
-            lights: dict[str, set[str]] = {}
+    def _in_area(self, domain: str, area_id: str) -> set[str]:
+        """Return the entities of a domain in an area."""
+        if self._members is None:
+            members: dict[tuple[str, str], set[str]] = {}
             devices = dr.async_get(self.hass)
             for entry in er.async_get(self.hass).entities.values():
-                if entry.domain != LIGHT_DOMAIN or entry.disabled_by or entry.hidden_by:
+                if entry.domain not in FOLLOWED or entry.disabled_by or entry.hidden_by:
                     continue
-                area_id = entry.area_id
-                if not area_id and entry.device_id:
+                home = entry.area_id
+                if not home and entry.device_id:
                     device = devices.async_get(entry.device_id)
-                    area_id = device.area_id if device else None
-                if area_id:
-                    lights.setdefault(area_id, set()).add(entry.entity_id)
-            self._lights = lights
-        return self._lights
+                    home = device.area_id if device else None
+                if home:
+                    members.setdefault((entry.domain, home), set()).add(entry.entity_id)
+            self._members = members
+        return self._members.get((domain, area_id), set())
 
-    def _read_decor(self) -> dict[str, dict[str, bool]]:
+    def _read_decor(self) -> dict[str, dict[str, Any]]:
         states = self.hass.states
         night = states.is_state(SUN, "below_horizon")
-        lights = self._lights_by_area()
         return {
             area_id: {
                 "light": any(
                     states.is_state(entity_id, STATE_ON)
-                    for entity_id in lights.get(area_id, ())
+                    for entity_id in self._in_area(LIGHT_DOMAIN, area_id)
                 ),
                 "night": night,
+                # None when no shutter is known here: the window stays bare.
+                "cover": self._covers.picture(self._in_area(COVER_DOMAIN, area_id)),
             }
             for area_id in self.areas
         }

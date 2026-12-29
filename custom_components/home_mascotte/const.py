@@ -3,7 +3,7 @@
 from enum import StrEnum
 
 DOMAIN = "home_mascotte"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 URL_BASE = f"/{DOMAIN}"
 URL_USER = f"/{DOMAIN}_user"
@@ -13,6 +13,8 @@ SIGNAL_SCENE = f"{DOMAIN}_scene"
 
 # How long a light may take to confirm before the cord "breaks".
 CONFIRM_TIMEOUT = 3.0
+# A shutter may only speak once it has arrived, so it gets much longer.
+COVER_TIMEOUT = 45.0
 
 # Its own life. All in seconds.
 WANDER_DELAY = (30.0, 90.0)
@@ -38,4 +40,6 @@ class Step(StrEnum):
 
     GRAB = "grab"
     PULL = "pull"
+    TURN = "turn"
+    DONE = "done"
     FAIL = "fail"

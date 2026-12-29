@@ -288,7 +288,7 @@ export class Stage {
 
   caption() {
     const { scene, t } = this;
-    if (scene.gesture?.step === "fail") return t.failed;
+    if (scene.gesture?.step === "fail") return scene.gesture.type === "crank" ? t.stuck : t.failed;
     if (scene.problem) return t[scene.problem] ?? t.error;
     if (scene.mood === "sleep") return "Zzz…";
     if (scene.mood === "listen" && this.hearing) return t.listening;

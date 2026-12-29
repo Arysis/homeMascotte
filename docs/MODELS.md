@@ -25,10 +25,10 @@ the origin of an arm at the shoulder.
 | `eye_l`, `eye_r` | Eyes (they blink) |
 | `mouth` | Mouth, holding `mouth_smile` (at rest) and `mouth_open` (talking, it follows the voice) |
 | `arm_l`, `arm_r` | Arms. `l` is the mascot's left, at +X |
-| `hand_l`, `hand_r` | Inside the arm, where the cord is held |
+| `hand_l`, `hand_r` | Inside the arm, where the cord or the crank is held |
 | `leg_l`, `leg_r` | Legs, outside `body` |
 
-Without arms, the mascot jumps and catches the cord with its mouth (`mouth`).
+Without arms, the mascot jumps and catches the cord or the crank with its mouth (`mouth`).
 "Goutte" is an example.
 
 ## Room
@@ -43,6 +43,7 @@ camera looks from the front, slightly from the right.
 | `anchor_lamp` | empty node | Where the light comes from |
 | `spot_sit`, `spot_sleep` | empty node | Where it sits or sleeps, on top of the seat or bed |
 | `spot_window` | empty node | Where it stands to look at the node named `window` |
+| `anchor_crank` | empty node | Where the crank of the shutters stands, on the floor. Keep 1 unit free towards the middle of the room for the mascot. Without it: next to `spot_window` |
 | `spot_1`, `spot_2`… | empty node | Where it likes to stroll |
 | `lamp…` | material | Shines when a light of the area is on |
 | `sky…` | material | Pane of a window drawn on a plain wall: it becomes a hole. Put it just in front of the wall |
@@ -57,6 +58,13 @@ house. They are not part of the room, so any model gets them with nothing to pre
 - rain and snow never fall in the space taken by the model, nor in front of it.
 
 The sun and the moon cross the `sky…` panes, or the whole picture without any.
+
+### The shutters
+
+The shutter and its crank are not part of the room either. When the area has a shutter,
+a blind or a curtain in Home Assistant, they are added in front of each window: every
+`sky…` pane, or else the node named `window` if it holds the frame of a real opening. A
+room without either still gets the crank.
 
 Keep files light: the shipped ones weigh 0.2 to 0.5 MB, with no texture. The
 shipped models are drawn by `tools/build-models.mjs` (`npm run models`), which can

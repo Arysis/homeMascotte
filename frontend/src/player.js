@@ -8,6 +8,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { Life } from "./life.js";
 import { Outside } from "./outside.js";
 import { MOOD_POSE, PARTS, POSES } from "./poses.js";
+import { Shutter } from "./shutter.js";
 
 const loader = new GLTFLoader();
 const files = new Map();
@@ -39,11 +40,13 @@ const GRAB = 0.2;
 const PULL = 0.16;
 const RELEASE = 0.22;
 const HAPPY = 1.1;
+const TURN = 1.3; // at least
 
 // Units per second.
 const STROLL = 1.15;
 const TRIP = 2.6;
 const RUN = 7;
+const HURRY = 3.6;
 
 export class Player {
   constructor(canvas, { compact = false } = {}) {
@@ -82,6 +85,8 @@ export class Player {
     this.cord.add(this.rope, this.knob);
     this.scene.add(this.cord);
     this.swing = 0;
+    this.shutter = new Shutter(this.scene);
+    this.focus = 0;
 
     this.actor = new Group();
     this.actor.visible = false;
@@ -131,6 +136,7 @@ export class Player {
     this.stop();
     this.disposed = true;
     for (const root of [this.room, this.actor, this.cord]) this.free(root);
+    this.shutter.dispose();
     this.outside.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -165,8 +171,13 @@ export class Player {
     this.height = height;
     this.renderer.setPixelRatio(this.ratio);
     this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.aim();
+  }
+
+  aim() {
+    const { width, height } = this;
     const aspect = width / height;
-    this.camera.aspect = aspect;
     // Keep the mascot and its cord in view, whatever the shape of the screen.
     const target = this.anchor.mascot.clone().add(this.compact ? V(0.2, 0.93, 0) : V(0.2, 1.08, 0));
     const tall = this.compact ? 2.35 : 2.75;
@@ -174,12 +185,39 @@ export class Player {
     const half = Math.tan((this.camera.fov * Math.PI) / 360);
     // The text field covers the bottom: frame the picture above it.
     const inset = this.inset ?? 0;
-    const distance = Math.max((tall / 2 / half) * (height / Math.max(80, height - inset)), wide / 2 / half / aspect);
-    this.camera.position.copy(target).add(V(0.2, 0.15, 1).normalize().multiplyScalar(distance));
+    const away = (w, h) => Math.max((h / 2 / half) * (height / Math.max(80, height - inset)), w / 2 / half / aspect);
+    let distance = away(wide, tall);
+    this.edge = Math.min(3.4, distance * half * aspect + 0.7);
+    let slant = 0.2;
+    if (this.focus > 0) {
+      // Glide to the window: on a narrow screen it would be out of the picture.
+      const { stand, crank, boxes } = this.shutter;
+      const seen = new Box3().setFromPoints([stand, crank]).expandByVector(V(0.45, 0, 0));
+      seen.max.y += 1.9;
+      if (boxes[0]) seen.union(boxes[0]);
+      const size = seen.getSize(V());
+      const k = this.focus * this.focus * (3 - 2 * this.focus);
+      target.lerp(seen.getCenter(V()).setZ(stand.z), k);
+      distance += (away(size.x + 0.6, size.y + 0.3) - distance) * k;
+      // From the side where the cord of the lamp does not cross its face.
+      const cord = this.anchor.cord.clone().sub(stand);
+      const aside = boxes[0] && boxes[0].max.x - boxes[0].min.x < boxes[0].max.z - boxes[0].min.z;
+      // A window on a side wall is only seen from the other side.
+      if (aside) slant += (Math.sign(stand.x - boxes[0].max.x) * 0.45 - slant) * k;
+      else if (Math.abs(cord.x - 0.2 * cord.z) < Math.abs(cord.x + 0.3 * cord.z)) slant -= 0.5 * k;
+    }
+    this.camera.position.copy(target).add(V(slant, 0.15, 1).normalize().multiplyScalar(distance));
     this.camera.lookAt(target);
     this.camera.setViewOffset(width, height, 0, inset / 2, width, height);
-    this.edge = Math.min(3.4, distance * half * aspect + 0.7);
     this.frameWindow();
+  }
+
+  moveCamera(dt) {
+    const want = this.cranking ? 1 : 0;
+    if (this.focus === want) return;
+    const step = dt / 0.9;
+    this.focus = still() ? want : want > this.focus ? Math.min(1, this.focus + step) : Math.max(0, this.focus - step);
+    this.aim();
   }
 
   // Tell the outside where the windows are in the picture, from -1 to 1.
@@ -245,6 +283,19 @@ export class Player {
     });
     if (!this.places.length)
       this.places = [-0.9, 0.95].map((x, i) => ({ name: `spot_${i + 1}`, at: this.home().add(V(x, 0, 0.2)) }));
+    let windows = this.panes.map((pane) => new Box3().setFromObject(pane));
+    if (!windows.length) {
+      // A real opening: the node named "window" is its frame.
+      const frame = new Box3();
+      room.getObjectByName("window")?.traverse((o) => o.isMesh && frame.expandByObject(o));
+      if (!frame.isEmpty()) windows = [frame];
+    }
+    this.shutter.fit({
+      boxes: windows,
+      anchor: at("anchor_crank", null),
+      spot: this.places.find((s) => s.name === "spot_window")?.at,
+      home: this.home(),
+    });
     if (!this.walk) this.place.copy(this.home());
     this.life.rest();
     this.resize();
@@ -305,15 +356,26 @@ export class Player {
       return;
     }
     const g = scene.gesture;
-    if (g?.type === "cord") {
+    // Forgotten by the server, after a restart for example: let go.
+    if (!g && this.action && [undefined, "turn"].includes(this.action.verdict)) this.action = null;
+    if (g) {
       if (this.action?.id !== g.id && this.done !== g.id)
-        this.action = { id: g.id, step: "grab", t: 0, on: g.on, from: this.decor.light };
+        this.action = { id: g.id, type: g.type, step: "grab", t: 0, on: g.on, from: g.type === "crank" ? this.shutter.open : this.decor.light };
       if (this.action?.id === g.id && g.step !== "grab") this.action.verdict = g.step;
     }
   }
 
   home() {
     return this.anchor.mascot.clone();
+  }
+
+  get cranking() {
+    return this.action?.type === "crank";
+  }
+
+  // Where the mascot must be to answer or to act.
+  post() {
+    return this.cranking ? this.shutter.stand.clone() : this.home();
   }
 
   // Places of the room that this screen can show.
@@ -365,10 +427,13 @@ export class Player {
   step(dt) {
     if (!this.width) return;
     this.time += dt;
+    this.moveCamera(dt);
     this.moveActor(dt);
     this.playAction(dt);
+    this.shutter.update(dt, this.decor.cover, this.cranking ? this.action : null);
     this.pose(dt);
     this.hangCord(dt);
+    this.shutter.detach(this.cranking && this.action.step === "broken" ? this.held : null);
     this.outside.update(dt);
     this.light(dt);
     const { renderer } = this;
@@ -381,13 +446,13 @@ export class Player {
   moveActor(dt) {
     let heading = 0;
     if (this.present && !this.walk?.trip) {
-      const far = this.place.distanceTo(this.home()) > 0.02;
+      const far = this.place.distanceTo(this.post()) > 0.02;
       if (this.mood === "sleep") {
         const bed = this.spots().find((s) => s.name === "spot_sleep");
         if (bed && !this.walk && this.life.pose !== "sleep")
           this.go(bed.at, { then: () => (this.life.pose = "sleep") });
-      } else if (this.busy && far && !this.walk?.back) {
-        this.go(this.home(), { speed: RUN });
+      } else if (this.busy && far && !(this.walk?.back && this.walk.to.distanceTo(this.post()) < 0.02)) {
+        this.go(this.post(), { speed: this.cranking ? HURRY : RUN });
         this.walk.back = true;
       } else if (!this.busy && !still()) this.life.update(dt);
     }
@@ -418,7 +483,8 @@ export class Player {
           w.then?.();
         }
       }
-    } else if (!this.busy) heading = this.life.facing ?? 0;
+    } else if (this.cranking && this.holding) heading = -this.shutter.side * 0.5;
+    else if (!this.busy) heading = this.life.facing ?? 0;
     // Turn the short way round.
     const turn = Math.atan2(Math.sin(heading - this.actor.rotation.y), Math.cos(heading - this.actor.rotation.y));
     this.actor.rotation.y += turn * (1 - Math.exp(-11 * dt));
@@ -431,12 +497,14 @@ export class Player {
     const next = (step) => Object.assign(a, { step, t: 0 });
     if (a.step === "grab" && a.t >= GRAB) {
       if (a.verdict === "pull") next("pull");
+      else if (a.verdict === "turn" || a.verdict === "done") next("turn");
       else if (a.verdict === "fail") next("tug");
     } else if (a.step === "pull" && a.t >= PULL) {
       a.clicked = true; // the decor may light up now
       this.swing = 1;
       next("release");
-    } else if (a.step === "release" && a.t >= RELEASE) next("happy");
+    } else if (a.step === "turn" && a.verdict === "done" && a.t >= TURN && this.shutter.arrived) next("release");
+    else if (a.step === "release" && a.t >= RELEASE) next("happy");
     else if (a.step === "tug" && a.t >= 0.5) next("broken");
     else if ((a.step === "happy" && a.t >= HAPPY) || (a.step === "broken" && a.t >= 4)) {
       this.done = a.id;
@@ -445,12 +513,13 @@ export class Player {
   }
 
   get holding() {
-    return ["grab", "pull", "tug", "broken"].includes(this.action?.step);
+    return ["grab", "pull", "turn", "tug", "broken"].includes(this.action?.step);
   }
 
   poseName() {
     if (this.walk) return "walk";
     const step = this.action?.step;
+    if (this.cranking && (step === "grab" || step === "turn")) return "crank";
     if (step === "grab") return "reach";
     if (step === "pull" || step === "tug") return "pull";
     if (step === "release" || step === "happy") return "happy";
@@ -463,7 +532,7 @@ export class Player {
   pose(dt) {
     const name = this.poseName();
     const calm = still();
-    const pose = POSES[name](calm ? 0 : this.time);
+    const pose = POSES[name](name === "crank" ? this.shutter.wheel.rotation.z : calm ? 0 : this.time);
     const speed = this.holding && name !== "doubt" ? 26 : 13;
     const q = new Quaternion();
     for (const key of ["root", ...PARTS]) {
@@ -501,18 +570,23 @@ export class Player {
     this.reach(q, dt);
   }
 
-  // Bring the hand to the cord. Without arms, the whole mascot jumps to it.
+  // Bring the hand to the cord or the crank. Without arms, the whole mascot jumps to it.
   reach(q, dt) {
     this.grip = damp(this.grip ?? 0, this.holding ? 1 : 0, this.holding ? 22 : 12, dt);
     if (this.grip < 0.01) return;
-    const end = this.action?.step === "broken" ? null : this.cordEnd();
+    const end = this.action?.step === "broken" ? null : this.cranking ? this.shutter.knob() : this.cordEnd();
     this.actor.updateMatrixWorld(true);
-    const side = this.anchor.cord.x >= this.anchor.mascot.x ? "l" : "r";
+    if (this.cranking) this.hand = this.shutter.side < 0 ? "l" : "r";
+    else if (this.action) this.hand = this.anchor.cord.x >= this.anchor.mascot.x ? "l" : "r";
+    const side = this.hand;
     const arm = this.parts[`arm_${side}`];
     const hand = this.parts[`hand_${side}`];
     if (arm && hand) {
       const { node } = arm;
-      const goal = end ?? this.actor.localToWorld(V(side === "l" ? 0.5 : -0.5, 0.42, 0.25));
+      // Broken: it shows what is left in its hand.
+      const show = this.cranking ? V(0.32, 0.5, 0.5) : V(0.5, 0.42, 0.25);
+      if (side === "r") show.x *= -1;
+      const goal = end ?? this.actor.localToWorld(show);
       const local = node.parent.worldToLocal(goal.clone()).sub(node.position);
       const rest = hand.p.clone();
       q.setFromUnitVectors(rest.clone().normalize(), local.clone().normalize());
@@ -534,7 +608,7 @@ export class Player {
 
   // Where the knob should be, before the hand moves it.
   cordEnd() {
-    const a = this.action;
+    const a = this.cranking ? null : this.action;
     const rest = this.anchor.cord.clone().setY(this.anchor.mascot.y + 1.02);
     let down = 0;
     if (a?.step === "pull") down = Math.min(1, a.t / PULL) * 0.26;
@@ -546,9 +620,10 @@ export class Player {
     const top = this.anchor.cord;
     this.swing = damp(this.swing, 0, 2.2, dt);
     const sway = Math.sin(this.time * 9) * this.swing;
-    const broken = this.action?.step === "broken";
+    const mine = !this.cranking;
+    const broken = mine && this.action?.step === "broken";
     let end = this.cordEnd().add(V(sway * 0.12, Math.abs(sway) * 0.05, 0));
-    if (this.holding && this.held && this.actor.visible) end.lerp(this.held, this.grip);
+    if (mine && this.holding && this.held && this.actor.visible) end.lerp(this.held, this.grip);
     let points;
     if (broken && this.held) {
       // It came off: it hangs from the hand.
@@ -566,7 +641,7 @@ export class Player {
 
   light(dt) {
     // While the cord is being pulled, the decor waits for the click.
-    const waiting = this.action && !this.action.clicked && !["tug", "broken"].includes(this.action.step);
+    const waiting = this.action && !this.cranking && !this.action.clicked && !["tug", "broken"].includes(this.action.step);
     const on = waiting ? this.action.from : this.decor.light;
     this.lit = damp(this.lit, on ? 1 : 0, 16, dt);
     // The room follows the light of the day, and darkens a little under the clouds.
@@ -576,12 +651,15 @@ export class Player {
     const { lit } = this;
     const mix = (day, night) => day + (night - day) * dark;
     const cover = 1 - grey * 0.4 * (1 - dark);
-    const flash = this.outside.flash * 0.6;
+    // Closed shutters keep the day out.
+    const { shade } = this.shutter;
+    const inside = 1 - shade * (0.3 + 0.3 * (1 - dark));
+    const flash = this.outside.flash * 0.6 * (1 - shade);
     this.sky.color.set("#ffffff").lerp(new Color("#dfe8f5"), grey).lerp(new Color("#5a6cc0"), dark);
-    this.sky.intensity = mix(1.0, 0.6) * (0.55 + 0.45 * cover) + lit * 0.45 + flash;
-    this.ambient.intensity = mix(0.25, 0.1) + lit * 0.2;
+    this.sky.intensity = mix(1.0, 0.6) * (0.55 + 0.45 * cover) * inside + lit * 0.45 + flash;
+    this.ambient.intensity = mix(0.25, 0.1) * inside + lit * 0.2;
     this.sun.color.set("#fff2dc").lerp(new Color("#e4ebf5"), grey * 0.8).lerp(new Color("#8fa4ff"), dark).lerp(new Color("#ff9d5c"), dusk * 0.75);
-    this.sun.intensity = mix(1.7, 0.75) * cover + lit * 0.45;
+    this.sun.intensity = mix(1.7, 0.75) * cover * inside + lit * 0.45;
     this.bulb.intensity = lit * 9;
     for (const m of this.glow ?? []) {
       m.emissive.set("#ffd27a");
