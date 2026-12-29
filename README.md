@@ -53,6 +53,10 @@ reconnaissance vocale, le mot de réveil et la voix.
   toutes celles de Home Assistant, y compris une voix personnelle ajoutée par une
   intégration, ou aucune.
 
+Un nom de pièce ou d'appareil mal entendu, « coulour » pour « couloir », est retrouvé
+quand Assist ne comprend pas la demande. Dans le doute entre deux noms, ou pour une
+serrure ou une alarme, elle ne devine pas.
+
 Il faut :
 
 - une adresse sécurisée (`https`), par exemple celle de Nabu Casa : les navigateurs ne

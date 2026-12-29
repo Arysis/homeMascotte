@@ -24,22 +24,25 @@ from homeassistant.const import (
     ATTR_SERVICE_DATA,
     EVENT_CALL_SERVICE,
     EVENT_STATE_CHANGED,
+    MATCH_ALL,
     STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
 from homeassistant.core import Context, Event, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
     entity_registry as er,
+    intent,
 )
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
-from . import catalog, voice as voices
+from . import catalog, names, voice as voices
 from .const import (
     CONFIRM_TIMEOUT,
     COVER_TIMEOUT,
@@ -72,6 +75,11 @@ except ImportError:
 _LOGGER = logging.getLogger(__name__)
 
 SUN = "sun.sun"
+# Assist did nothing: asking again with other words is safe.
+NOT_UNDERSTOOD = (
+    intent.IntentResponseErrorCode.NO_INTENT_MATCH,
+    intent.IntentResponseErrorCode.NO_VALID_TARGETS,
+)
 FOLLOWED = (LIGHT_DOMAIN, COVER_DOMAIN)
 EXPECTED = {"turn_on": STATE_ON, "turn_off": STATE_OFF}
 
@@ -131,6 +139,7 @@ class Brain:
         self._gesture_number = 0
         self._speech_number = 0
         self._heard: str | None = None
+        self._answering = 0
         self._screens: list[Screen] = []
         self._own_contexts: set[str] = set()
         self._decor: dict[str, dict[str, Any]] = {}
@@ -324,6 +333,7 @@ class Brain:
             device_id = self._screen_device(area_id)
         self._set_mood(Mood.LISTEN)
         self._own_contexts.add(context.id)
+        self._answering += 1
         try:
             result = await conversation.async_converse(
                 self.hass,
@@ -334,17 +344,61 @@ class Brain:
                 agent_id=self._agent_id(),
                 device_id=device_id,
             )
+            if result.response.error_code in NOT_UNDERSTOOD:
+                result = (
+                    await self._ask_again(
+                        text, result.conversation_id, context, device_id
+                    )
+                    or result
+                )
         except Exception:
             self._set_mood(Mood.DOUBT)
             self._rest_after(4)
             raise
         finally:
+            self._answering -= 1
+            self._heard = None
             self._own_contexts.discard(context.id)
         if result.response.error_code and self.gesture:
             self._on_refused()
         speech = result.response.speech.get("plain", {}).get("speech", "")
         self._talk(speech, aloud=True)
         return speech
+
+    async def _ask_again(
+        self,
+        text: str,
+        conversation_id: str | None,
+        context: Context,
+        device_id: str | None,
+    ) -> conversation.ConversationResult | None:
+        """Try the names of the house that sound like what was heard."""
+        pipeline = voices.async_pipeline(self.hass)
+        language = pipeline.conversation_language if pipeline else MATCH_ALL
+        guesses = await self.hass.async_add_executor_job(
+            names.corrections, text, names.async_names(self.hass)
+        )
+        for guess in guesses:
+            _LOGGER.debug("Not understood: %s. Trying: %s", text, guess)
+            self._heard = guess
+            try:
+                result = await conversation.async_converse(
+                    self.hass,
+                    guess,
+                    conversation_id=conversation_id,
+                    context=context,
+                    language=(
+                        self.hass.config.language if language == MATCH_ALL else language
+                    ),
+                    agent_id=self._agent_id(),
+                    device_id=device_id,
+                )
+            except HomeAssistantError as err:
+                _LOGGER.warning("Could not ask again: %s", err)
+                return None
+            if result.response.error_code not in NOT_UNDERSTOOD:
+                return result
+        return None
 
     async def async_listen(
         self,
@@ -359,6 +413,9 @@ class Brain:
         """Hear a request in an area, after the wake word or right away."""
         attentive = False
         result: dict[str, Any] = {"error": None, "again": False}
+        device_id = self._screen_device(area_id)
+        said = ""
+        lost: dict[str, Any] | None = None
 
         @callback
         def attend() -> None:
@@ -370,7 +427,16 @@ class Brain:
             on_event("listening")
 
         @callback
+        def answer(response: dict[str, Any]) -> None:
+            if response.get("response_type") == "error" and self.gesture:
+                self._on_refused()
+            speech = response.get("speech", {})
+            self._heard = None
+            self._talk(speech.get("plain", {}).get("speech", ""), aloud=True)
+
+        @callback
         def follow(event: str, data: dict[str, Any]) -> None:
+            nonlocal said, lost
             if (
                 event == "wake_word-end"
                 and data.get("wake_word_output")
@@ -383,22 +449,22 @@ class Brain:
                 self._set_mood(Mood.THINK)
             elif event == "stt-end":
                 on_event("heard")
-                self._heard = data["stt_output"]["text"]
+                self._heard = said = data["stt_output"]["text"]
                 self._set_mood(Mood.THINK, self._heard)
             elif event == "intent-end":
                 output = data["intent_output"]
                 result["again"] = output.get("continue_conversation", False)
                 result["conversation_id"] = output.get("conversation_id")
                 response = output["response"]
-                if response.get("response_type") == "error" and self.gesture:
-                    self._on_refused()
-                speech = response.get("speech", {})
-                self._heard = None
-                self._talk(speech.get("plain", {}).get("speech", ""), aloud=True)
+                if response.get("data", {}).get("code") in NOT_UNDERSTOOD:
+                    lost = response
+                else:
+                    answer(response)
             elif event == "error":
                 result["error"] = voices.ERRORS.get(data.get("code", ""), "failed")
 
         self._own_contexts.add(context.id)
+        self._answering += 1
         finished = False
         try:
             await voices.async_run(
@@ -408,10 +474,18 @@ class Brain:
                 wake=wake,
                 context=context,
                 conversation_id=conversation_id,
-                device_id=self._screen_device(area_id),
+                device_id=device_id,
             )
+            if lost:
+                again = await self._ask_again(
+                    said, result.get("conversation_id"), context, device_id
+                )
+                if again:
+                    result["again"] = again.continue_conversation
+                answer(again.response.as_dict() if again else lost)
             finished = True
         finally:
+            self._answering -= 1
             self._own_contexts.discard(context.id)
             self._heard = None
             if not finished and attentive and self.mood in (Mood.LISTEN, Mood.THINK):
@@ -608,6 +682,8 @@ class Brain:
             content.get("role") == "assistant"
             and content.get("content")
             and not content.get("tool_calls")
+            # The answer to its own requests is said once it is final.
+            and not self._answering
         ):
             self._talk(content["content"])
 
