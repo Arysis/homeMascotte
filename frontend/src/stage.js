@@ -246,7 +246,7 @@ export class Stage {
     this.callButton.textContent = this.main ? (there ? t.where(there) : t.call) : t.second;
     this.callButton.disabled = !this.main;
     const failed = scene.gesture?.step === "fail";
-    this.say(this.here ? (failed ? t.failed : scene.mood === "sleep" ? "Zzz…" : scene.text) : "");
+    this.say(this.here ? (failed ? (scene.gesture.type === "crank" ? t.stuck : t.failed) : scene.mood === "sleep" ? "Zzz…" : scene.text) : "");
   }
 
   // 1 when the mascot goes to a room further in the list, -1 when it comes back.

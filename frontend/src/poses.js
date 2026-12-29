@@ -33,6 +33,14 @@ export const POSES = {
     eye_l: { s: [1.1, 0.35, 1] },
     eye_r: { s: [1.1, 0.35, 1] },
   }),
+  // Follows the angle of the crank, not the time.
+  crank: (a) => ({
+    body: { r: [0.05 - Math.cos(a) * 0.07, 0, Math.sin(a) * 0.11], p: [0, Math.cos(a) * 0.012, 0], s: [1.02 - Math.cos(a) * 0.035, 0.98 + Math.cos(a) * 0.06, 1.02 - Math.cos(a) * 0.035] },
+    eye_l: { s: [1.05, 0.75 + Math.cos(a) * 0.2, 1] },
+    eye_r: { s: [1.05, 0.75 + Math.cos(a) * 0.2, 1] },
+    leg_l: { r: [0.15, 0, 0] },
+    leg_r: { r: [-0.15, 0, 0] },
+  }),
   happy: (t) => {
     const hop = Math.abs(wave(t, 7));
     return {
