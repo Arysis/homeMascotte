@@ -6,6 +6,10 @@ pythonpath = ["."]
 [tool.ruff.lint]
 extend-select = ["I"]
 
+[tool.ruff.lint.per-file-ignores]
+# Shared fixtures, and pretend entities.
+"tests/test_voice.py" = ["F811", "RUF012"]
+
 [tool.ruff.lint.isort]
 force-sort-within-sections = true
 combine-as-imports = true

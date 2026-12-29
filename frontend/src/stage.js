@@ -1,6 +1,7 @@
 // One screen: the 3D stage, the speech bubble, the text field and the settings.
 // Used by both the card and the full page.
 import { texts } from "./texts.js";
+import { Deaf, Ear, Speaker, voices } from "./voice.js";
 
 const DOMAIN = "home_mascotte";
 
@@ -18,6 +19,8 @@ export const ICONS = {
   look: "M12 3a9 9 0 0 0 0 18c1.3 0 2-.9 2-1.900 0-1.300-1-1.600-1-2.600 0-.800.700-1.500 1.600-1.500H17a4 4 0 0 0 4-4c0-4.400-4-8-9-8zM6.500 12a1.500 1.500 0 1 1 0-3 1.500 1.500 0 0 1 0 3zm3-4a1.500 1.500 0 1 1 0-3 1.500 1.500 0 0 1 0 3zm5 0a1.500 1.500 0 1 1 0-3 1.500 1.500 0 0 1 0 3zm3 4a1.500 1.500 0 1 1 0-3 1.500 1.500 0 0 1 0 3z",
   full: "M4 9V4h5v2H6v3zm11-5h5v5h-2V6h-3zM4 15h2v3h3v5-3H4zm14 0h2v5h-5v-2h3z",
   menu: "M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z",
+  mic: "M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3zm7 9c0 3.530-2.610 6.440-6 6.930V21h-2v-3.070c-3.390-.490-6-3.400-6-6.930h2a5 5 0 0 0 10 0z",
+  ear: "M17 20c-.290 0-.560-.060-.760-.150-.710-.370-1.210-.880-1.710-2.380-.530-1.560-1.470-2.290-2.390-3-.790-.610-1.610-1.240-2.320-2.530C9.290 11 9 9.930 9 9c0-2.800 2.200-5 5-5s5 2.200 5 5h2c0-3.930-3.070-7-7-7S7 5.070 7 9c0 1.260.380 2.650 1.070 3.900.930 1.650 1.980 2.480 2.850 3.150.810.620 1.390 1.070 1.710 2.050.600 1.820 1.370 2.840 2.730 3.550.510.230 1.070.350 1.640.350a4 4 0 0 0 4-4h-2a2 2 0 0 1-2 2zM7.640 2.640 6.220 1.220A10.900 10.900 0 0 0 3 9c0 3.040 1.230 5.790 3.220 7.780l1.410-1.410A8.980 8.980 0 0 1 5 9c0-2.500 1-4.740 2.640-6.360zM11.500 9a2.500 2.500 0 0 0 5 0 2.500 2.500 0 0 0-5 0z",
   close: "M18.300 5.700 12 12l6.300 6.300-1.400 1.400L10.600 13.400 4.300 19.700 2.900 18.300 9.200 12 2.900 5.700 4.300 4.300l6.300 6.300 6.300-6.300z",
 };
 
@@ -45,7 +48,10 @@ input{flex:1;min-width:0;border:0;background:none;color:var(--ink);font:inherit;
 input::placeholder{color:#7b6a74}form:focus-within{outline:3px solid var(--warm)}
 button{border:0;cursor:pointer;font:inherit;color:var(--ink);background:var(--paper);border-radius:999px;min-width:44px;height:44px;display:grid;place-items:center;padding:0}
 button svg{width:22px;height:22px;fill:currentColor}button:focus-visible{outline:3px solid var(--warm);outline-offset:2px}
-form button{background:var(--warm);color:#2a1b2e}
+form button{background:var(--warm);color:#2a1b2e;flex:none}
+form button.ear{background:none;color:#7b6a74}form button.ear[aria-pressed=true]{background:#f1e2cb;color:var(--ink)}
+form button.mic[aria-pressed=true]{background:var(--ink);color:#fff;box-shadow:0 0 0 calc(var(--level,0)*12px) #f2573a88}
+select{width:100%;height:44px;border:0;border-radius:14px;padding:0 12px;background:#f1e2cb;color:var(--ink);font:inherit;font-weight:600}select:focus-visible{outline:3px solid var(--warm)}
 .tools{position:absolute;top:max(12px,env(safe-area-inset-top));right:12px;display:flex;gap:8px}
 .tools.left{right:auto;left:12px}
 .tools button{box-shadow:0 3px 0 #0002}
@@ -67,6 +73,11 @@ export class Stage {
     this.onArea = onArea;
     this.tools = tools;
     this.showInput = true;
+    this.speaker = new Speaker();
+    this.ear = new Ear({
+      onblocked: () => this.tell(this.t.touch),
+      onlevel: (level) => this.mic?.style.setProperty("--level", level.toFixed(2)),
+    });
   }
 
   get t() {
@@ -90,6 +101,19 @@ export class Stage {
     this.connect();
   }
 
+  // Whether this screen may be woken by voice. Chosen on the screen itself: it keeps
+  // its microphone open.
+  get wakeable() {
+    return Boolean(this.areaId) && localStorage.getItem(`${DOMAIN}.wake.${this.areaId}`) === "1";
+  }
+
+  set wakeable(on) {
+    const key = `${DOMAIN}.wake.${this.areaId}`;
+    if (on) localStorage.setItem(key, "1");
+    else localStorage.removeItem(key);
+    this.showEars();
+  }
+
   build() {
     if (this.box) return;
     const { t } = this;
@@ -100,8 +124,14 @@ export class Stage {
     this.input.setAttribute("aria-label", t.ask);
     const attend = () => this.player?.attend(this.input.value !== "" && this.root.activeElement === this.input);
     for (const type of ["input", "focus", "blur"]) this.input.addEventListener(type, attend);
+    this.input.addEventListener("input", () => this.showEars());
     this.attend = attend;
-    this.form = el("form", { onsubmit: (e) => this.ask(e) }, this.input, Object.assign(button(t.send, ICONS.send), { type: "submit", onclick: null }));
+    this.form = el("form", { onsubmit: (e) => this.ask(e) }, this.input);
+    this.earButton = Object.assign(button(t.wake, ICONS.ear, () => this.toggleWake()), { className: "ear" });
+    this.mic = Object.assign(button(t.speak, ICONS.mic, () => this.toggleMic()), { className: "mic" });
+    this.sendButton = Object.assign(button(t.send, ICONS.send), { type: "submit", onclick: null });
+    this.form.append(this.earButton, this.mic, this.sendButton);
+    this.showEars();
     this.callButton = el("button", { type: "button", className: "call", hidden: true, textContent: t.call, onclick: () => this.call() });
     this.panel = el("div", { className: "panel", hidden: true });
     this.bar = el("div", { className: "tools" });
@@ -138,8 +168,10 @@ export class Stage {
         { type: `${DOMAIN}/subscribe`, area_id: this.areaId ?? null },
         { resubscribe: false },
       );
-      if (turn === this.turn) this.unsubscribe = unsubscribe;
-      else unsubscribe();
+      if (turn === this.turn) {
+        this.unsubscribe = unsubscribe;
+        if (this.wakeable) this.listen();
+      } else unsubscribe();
     } catch (err) {
       if (turn !== this.turn) return;
       this.say(this.t.notready);
@@ -151,6 +183,10 @@ export class Stage {
   disconnect() {
     this.turn = (this.turn ?? 0) + 1;
     clearTimeout(this.retry);
+    this.deafen();
+    this.speaker.stop();
+    this.quiet?.();
+    this.speech = null;
     // The connection may already be gone, and the subscription with it.
     Promise.resolve(this.unsubscribe?.()).catch(() => {});
     this.unsubscribe = null;
@@ -220,6 +256,7 @@ export class Stage {
         this.say(this.t.webgl);
         return;
       }
+      this.player.speaker = this.speaker;
       if (this.size) this.player.resize(this.size.width, this.size.height);
     }
     const { player } = this;
@@ -245,8 +282,17 @@ export class Stage {
     const there = this.house.areas.find((a) => a.id === scene.area_id)?.name;
     this.callButton.textContent = this.main ? (there ? t.where(there) : t.call) : t.second;
     this.callButton.disabled = !this.main;
-    const failed = scene.gesture?.step === "fail";
-    this.say(this.here ? (failed ? (scene.gesture.type === "crank" ? t.stuck : t.failed) : scene.mood === "sleep" ? "Zzz…" : scene.text) : "");
+    this.speak(this.here ? scene.speech : null);
+    this.say(this.notice || (this.here ? this.caption() : ""));
+  }
+
+  caption() {
+    const { scene, t } = this;
+    if (scene.gesture?.step === "fail") return scene.gesture.type === "crank" ? t.stuck : t.failed;
+    if (scene.problem) return t[scene.problem] ?? t.error;
+    if (scene.mood === "sleep") return "Zzz…";
+    if (scene.mood === "listen" && this.hearing) return t.listening;
+    return scene.text;
   }
 
   // 1 when the mascot goes to a room further in the list, -1 when it comes back.
@@ -258,6 +304,123 @@ export class Stage {
   say(text) {
     this.bubble.hidden = !text;
     this.bubble.textContent = text ?? "";
+  }
+
+  // A word from the screen itself, over what the mascot says.
+  tell(text) {
+    clearTimeout(this.noticeTimer);
+    this.notice = text;
+    this.noticeTimer = setTimeout(() => {
+      this.notice = null;
+      this.refresh();
+    }, Math.max(5000, text.length * 75));
+    this.refresh();
+  }
+
+  // Say the text aloud, then tell the server that it is over.
+  speak(speech) {
+    if ((speech?.id ?? null) === (this.speech ?? null)) return;
+    this.speech = speech?.id ?? null;
+    this.speaker.stop();
+    this.quiet?.();
+    this.silence = null;
+    if (!speech) return;
+    this.silence = new Promise((resolve) => (this.quiet = resolve));
+    this.speaker.say(speech.url).then(async (heard) => {
+      // Without sound, leave the time to read.
+      if (!heard) await new Promise((r) => setTimeout(r, Math.max(3000, (this.scene?.text?.length ?? 0) * 75)));
+      if (this.speech !== speech.id) return;
+      this.quiet();
+      if (this.hass) this.send("spoken", { speech_id: speech.id }).catch(() => {});
+    });
+  }
+
+  showEars() {
+    if (!this.form) return;
+    const typing = this.input.value !== "";
+    this.mic.hidden = typing;
+    this.sendButton.hidden = !typing;
+    this.mic.setAttribute("aria-pressed", Boolean(this.hearing));
+    this.earButton.setAttribute("aria-pressed", this.wakeable);
+  }
+
+  hear(hearing) {
+    this.hearing = hearing;
+    this.mic?.style.setProperty("--level", 0);
+    this.showEars();
+    this.refresh();
+  }
+
+  toggleMic() {
+    if (!this.hearing && !this.asked) this.listen({ now: true });
+    else {
+      this.deafen();
+      if (this.wakeable) this.listen();
+    }
+  }
+
+  toggleWake() {
+    this.wakeable = !this.wakeable;
+    this.deafen();
+    if (this.wakeable) this.listen({ first: true });
+    else this.tell(this.t.asleep);
+  }
+
+  deafen() {
+    this.earTurn = (this.earTurn ?? 0) + 1;
+    this.asked = false;
+    this.ear.close();
+    if (this.hearing) this.hear(false);
+  }
+
+  // Take one request right away, then wait for the wake word if this screen may.
+  async listen({ now = false, first = false } = {}) {
+    this.deafen();
+    const turn = this.earTurn;
+    const over = () => turn !== this.earTurn;
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    let conversation = null;
+    this.asked = now;
+    while (now || this.wakeable) {
+      const started = performance.now();
+      let end;
+      try {
+        end = await this.ear.listen(
+          this.hass.connection,
+          { type: `${DOMAIN}/listen`, area_id: this.areaId, wake: !now, conversation_id: conversation },
+          (event) => {
+            if (event.type === "ready" && first) this.tell(this.t.awake(event.phrase));
+            if (event.type === "ready") first = false;
+            if (event.type === "listening") this.notice = null;
+            if (event.type !== "ready") this.hear(event.type === "listening");
+          },
+        );
+        if (over()) return;
+      } catch (err) {
+        if (over()) return;
+        if (!err.code) console.error("home-mascotte", err);
+        const mine = err instanceof Deaf;
+        if (now || first || mine) this.tell(this.t[err.code] ?? this.t.error);
+        // Assist may still be starting; the browser will not change its mind.
+        if (mine || first) this.wakeable = false;
+        if (mine || !this.wakeable) break;
+        now = this.asked = false;
+        await wait(20000);
+        if (over()) return;
+        continue;
+      }
+      this.hear(false);
+      this.asked = false;
+      if (now && end?.error === "failed") this.tell(this.t.error);
+      // Wait for the end of the speech, not to hear itself.
+      await this.silence;
+      if (over()) return;
+      now = Boolean(end?.again);
+      conversation = now ? end.conversation_id : null;
+      if (!now && performance.now() - started < 1500) await wait(3000);
+      if (over()) return;
+    }
+    if (!over()) this.deafen();
   }
 
   askArea() {
@@ -279,11 +442,13 @@ export class Stage {
     if (!text) return;
     this.input.value = "";
     this.attend();
+    this.showEars();
     try {
       await this.send("ask", { text, area_id: this.areaId });
     } catch (err) {
       console.error("home-mascotte", err);
       this.input.value = text;
+      this.showEars();
       this.say(this.t.error);
     }
   }
@@ -294,6 +459,18 @@ export class Stage {
 
   togglePanel() {
     this.panel.hidden = !this.panel.hidden;
+    if (!this.panel.hidden) this.findVoices();
+  }
+
+  async findVoices() {
+    try {
+      this.voices = await voices(this.hass);
+    } catch (err) {
+      // No text-to-speech at all.
+      console.debug("home-mascotte", err);
+      this.voices = [];
+    }
+    if (this.box) this.fillPanel();
   }
 
   fillPanel() {
@@ -315,6 +492,20 @@ export class Stage {
       el("h2", { textContent: t.wander }),
       choices([{ id: true, name: t.yes }, { id: false, name: t.no }], house.wander, (wander) => choose({ wander })),
     );
+    if (this.voices?.length) {
+      // Each choice carries its voice; the one in use may have disappeared.
+      const same = (a, b) => ["engine", "language", "voice"].every((k) => a[k] === b[k]);
+      const option = (name, voice) => el("option", { textContent: name, value: JSON.stringify(voice), selected: same(voice, house.voice) });
+      const select = el("select", {
+        onchange: () => choose({ voice: JSON.parse(select.value), sample: t.sample }),
+      }, option(t.assist, {}), option(t.silent, { engine: "none" }), ...this.voices.map((e) => {
+        const group = el("optgroup", {}, ...e.voices.map((v) => option(v.name, v.voice)));
+        group.label = e.name;
+        return group;
+      }));
+      select.setAttribute("aria-label", t.voice);
+      this.panel.append(el("h2", { textContent: t.voice }), select);
+    }
     // With one weather entity there is nothing to choose.
     if (house.weathers.length > 1)
       this.panel.append(

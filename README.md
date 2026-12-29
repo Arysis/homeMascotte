@@ -7,8 +7,8 @@ pour ouvrir les volets, elle tourne une manivelle.
 *English summary: a single 3D mascot that lives on your Home Assistant screens and
 acts out what Assist does. Code and [model guide](docs/MODELS.md) are in English.*
 
-Demandes écrites, gestes pour les lampes et les volets, et une mascotte qui vit
-toute seule. La voix et le chauffage viendront ensuite.
+Demandes à la voix ou par écrit, gestes pour les lampes et les volets, et une mascotte
+qui vit toute seule.
 
 ## Installer
 
@@ -39,6 +39,29 @@ exposée à Assist (Paramètres > Assistants vocaux > Exposer).
 - **Tes propres modèles** : voir [docs/MODELS.md](docs/MODELS.md).
 - **Automatisations** : `select.mascotte_piece` déplace la mascotte et
   `sensor.mascotte_humeur` dit ce qu'elle fait.
+
+## Lui parler
+
+Tout vient de l'assistant préféré de Home Assistant (Paramètres > Assistants vocaux) : la
+reconnaissance vocale, le mot de réveil et la voix.
+
+- **Micro** : appuie dessus et parle. Un second appui annule.
+- **Oreille** : l'écran attend le mot de réveil choisi dans Assist, « Okay Nabu » par
+  exemple. La mascotte accourt dans la pièce où on l'a dit. Ce choix se fait écran par
+  écran, et il est gardé.
+- **Voix** : celle d'Assist. Le bouton palette permet d'en prendre une autre parmi
+  toutes celles de Home Assistant, y compris une voix personnelle ajoutée par une
+  intégration, ou aucune.
+
+Il faut :
+
+- une adresse sécurisée (`https`), par exemple celle de Nabu Casa : les navigateurs ne
+  prêtent pas le micro à une adresse `http` du réseau local ;
+- pour l'oreille, un moteur de mot de réveil côté Home Assistant, comme l'app
+  openWakeWord, choisi dans l'assistant.
+
+Tant que l'oreille est allumée et la page visible, le son du micro va en continu à ton
+Home Assistant, qui y cherche le mot de réveil. Page cachée ou oreille éteinte, le micro est rendu.
 
 ## Par la fenêtre
 

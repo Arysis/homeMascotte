@@ -5,7 +5,7 @@ const outdir = "custom_components/home_mascotte/www";
 const { version } = JSON.parse(readFileSync("custom_components/home_mascotte/manifest.json"));
 rmSync(outdir, { recursive: true, force: true });
 await build({
-  entryPoints: ["frontend/src/home-mascotte.js"],
+  entryPoints: ["frontend/src/home-mascotte.js", "frontend/src/recorder.js"],
   outdir,
   bundle: true,
   define: { VERSION: JSON.stringify(version) },
