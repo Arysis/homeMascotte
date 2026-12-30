@@ -223,13 +223,13 @@ export class Player {
       const cord = this.anchor.cord.clone().sub(stand);
       const aside = boxes[0] && boxes[0].max.x - boxes[0].min.x < boxes[0].max.z - boxes[0].min.z;
       // A window on a side wall is only seen from the other side.
-      if (this.view.at) slant += ((this.view.side > 0 ? 0.02 : -0.15) - slant) * k;
+      if (this.view.at) slant += ((this.view.side > 0 ? 0.14 : -0.15) - slant) * k;
       else if (aside) slant += (Math.sign(stand.x - boxes[0].max.x) * 0.45 - slant) * k;
       else if (Math.abs(cord.x - 0.2 * cord.z) < Math.abs(cord.x + 0.3 * cord.z)) slant -= 0.5 * k;
     }
     this.camera.position.copy(target).add(V(slant, 0.15, 1).normalize().multiplyScalar(distance));
     this.camera.lookAt(target);
-    this.camera.setViewOffset(width, height, 0, inset / 2, width, height);
+    this.camera.setViewOffset(width, height, -(this.left ?? 0) / 2, inset / 2, width, height);
     this.frameWindow();
   }
 
@@ -259,9 +259,11 @@ export class Player {
     this.outside.frame(this.camera, seen.isEmpty() ? null : seen);
   }
 
-  setInset(inset) {
-    if (inset === this.inset) return;
+  // What the panels hide, at the bottom and on the left.
+  setInset(inset, left = 0) {
+    if (inset === this.inset && left === this.left) return;
     this.inset = inset;
+    this.left = left;
     this.resize();
   }
 

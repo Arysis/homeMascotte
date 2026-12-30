@@ -324,7 +324,9 @@ export class Stage {
       this.askArea();
       return;
     }
-    this.player?.setInset(debug ? (this.size?.width <= 700 ? this.size.height * 0.42 : 0) : this.showInput ? 64 : 0);
+    const narrow = this.size?.width <= 700;
+    if (debug) this.player?.setInset(narrow ? this.size.height * 0.42 : 0, narrow ? 0 : 300);
+    else this.player?.setInset(this.showInput ? 64 : 0);
     this.player?.setDecor(debug?.decor ?? this.decor[this.areaId] ?? { light: false, night: false });
     this.player?.setOutside(debug?.outside ?? this.outside);
     const waiting = Boolean(scene.gesture?.rooms?.includes(this.areaId));
