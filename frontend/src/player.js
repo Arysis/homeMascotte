@@ -5,10 +5,12 @@ import {
   Quaternion, Scene, SphereGeometry, TubeGeometry, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { Floor, Radio, Stove, Television, warm } from "./furniture.js";
 import { Life } from "./life.js";
 import { Outside } from "./outside.js";
 import { MOOD_POSE, PARTS, POSES } from "./poses.js";
 import { Shutter } from "./shutter.js";
+import { Sparks, Tools } from "./tools.js";
 
 const loader = new GLTFLoader();
 const files = new Map();
@@ -41,6 +43,14 @@ const PULL = 0.16;
 const RELEASE = 0.22;
 const HAPPY = 1.1;
 const TURN = 1.3; // at least
+
+// The other gestures: how long each one takes, and when the house is seen to obey.
+const ACT = { dim: 0.9, paint: 1.6, stove: 0.8, remote: 0.5, music: 0.5, scene: 1.3 };
+const CLICK = { dim: 0, paint: 0.2, stove: 0.45, remote: 0.12, music: 0.2, scene: 0.55 };
+// What each one changes in the room. Until then, the room stays as it was.
+const LAMP = ["light", "lamp"];
+const CHANGES = { cord: LAMP, dim: LAMP, paint: LAMP, stove: ["stove"], remote: ["tv"], music: ["music"], scene: [...LAMP, "cover", "stove", "tv", "music"] };
+const CORDS = ["cord", "dim"];
 
 // Units per second.
 const STROLL = 1.15;
@@ -86,6 +96,12 @@ export class Player {
     this.scene.add(this.cord);
     this.swing = 0;
     this.shutter = new Shutter(this.scene);
+    this.furniture = { stove: new Stove(this.scene), tv: new Television(this.scene), music: new Radio(this.scene) };
+    // Where each gesture is played, when it is not under the lamp.
+    this.stations = { crank: this.shutter, stove: this.furniture.stove, remote: this.furniture.tv, music: this.furniture.music };
+    this.view = this.shutter;
+    this.tools = new Tools(this.scene);
+    this.sparks = new Sparks(this.scene);
     this.focus = 0;
 
     this.actor = new Group();
@@ -99,6 +115,7 @@ export class Player {
     this.present = false;
     this.decor = { light: false, night: false };
     this.lit = 0;
+    this.tint = warm.clone();
     this.time = 0;
     this.anchor = { mascot: V(0, 0, 0.35), cord: V(0.52, 2.07, 0.45), lamp: V(0.52, 2, 0.45) };
     this.frames = { count: 0, since: 0 };
@@ -137,6 +154,9 @@ export class Player {
     this.disposed = true;
     for (const root of [this.room, this.actor, this.cord]) this.free(root);
     this.shutter.dispose();
+    for (const f of Object.values(this.furniture)) f.dispose();
+    this.tools.dispose();
+    this.sparks.dispose();
     this.outside.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -190,9 +210,9 @@ export class Player {
     this.edge = Math.min(3.4, distance * half * aspect + 0.7);
     let slant = 0.2;
     if (this.focus > 0) {
-      // Glide to the window: on a narrow screen it would be out of the picture.
-      const { stand, crank, boxes } = this.shutter;
-      const seen = new Box3().setFromPoints([stand, crank]).expandByVector(V(0.45, 0, 0));
+      // Glide to where it acts: on a narrow screen it would be out of the picture.
+      const { stand, boxes } = this.view;
+      const seen = new Box3().setFromPoints([stand, this.view.crank ?? this.view.at]).expandByVector(V(0.45, 0, 0));
       seen.max.y += 1.9;
       if (boxes[0]) seen.union(boxes[0]);
       const size = seen.getSize(V());
@@ -203,7 +223,8 @@ export class Player {
       const cord = this.anchor.cord.clone().sub(stand);
       const aside = boxes[0] && boxes[0].max.x - boxes[0].min.x < boxes[0].max.z - boxes[0].min.z;
       // A window on a side wall is only seen from the other side.
-      if (aside) slant += (Math.sign(stand.x - boxes[0].max.x) * 0.45 - slant) * k;
+      if (this.view.at) slant += ((this.view.side > 0 ? 0.02 : -0.15) - slant) * k;
+      else if (aside) slant += (Math.sign(stand.x - boxes[0].max.x) * 0.45 - slant) * k;
       else if (Math.abs(cord.x - 0.2 * cord.z) < Math.abs(cord.x + 0.3 * cord.z)) slant -= 0.5 * k;
     }
     this.camera.position.copy(target).add(V(slant, 0.15, 1).normalize().multiplyScalar(distance));
@@ -213,7 +234,10 @@ export class Player {
   }
 
   moveCamera(dt) {
-    const want = this.cranking ? 1 : 0;
+    const { station } = this;
+    if (station && this.focus === 0) this.view = station;
+    // From one place to another, it first comes back to the middle.
+    const want = station && station === this.view ? 1 : 0;
     if (this.focus === want) return;
     const step = dt / 0.9;
     this.focus = still() ? want : want > this.focus ? Math.min(1, this.focus + step) : Math.max(0, this.focus - step);
@@ -296,9 +320,32 @@ export class Player {
       spot: this.places.find((s) => s.name === "spot_window")?.at,
       home: this.home(),
     });
+    this.furnish(at);
     if (!this.walk) this.place.copy(this.home());
     this.life.rest();
     this.resize();
+  }
+
+  // Put the stove, the television and the radio where the model says, or where it is free.
+  furnish(at) {
+    const home = this.home();
+    const { stove, tv, music } = this.furniture;
+    const floor = new Floor(this.room, home);
+    floor.take(home, 0.6);
+    floor.take(this.shutter.crank, 0.2);
+    floor.take(this.shutter.stand, 0.25);
+    for (const { at: spot } of this.places) if (Math.abs(spot.y - home.y) < 0.1) floor.take(spot, 0.15);
+    for (const [name, thing, wanted, radius] of [
+      ["anchor_tv", tv, V(2.1, 0, -0.75), 0.5],
+      ["anchor_stove", stove, V(-2.3, 0, -0.35), 0.4],
+      ["anchor_radio", music, V(2.55, 0, 0.7), 0.32],
+    ]) {
+      const place = at(name, null) ?? floor.find(V(home.x, home.y, home.z - 0.35).add(wanted), radius);
+      thing.place(place, home);
+      thing.placed = true;
+      floor.take(place, radius);
+      floor.take(thing.stand, 0.15);
+    }
   }
 
   async setMascot(url) {
@@ -306,6 +353,7 @@ export class Player {
     this.mascotUrl = url;
     const model = await load(url);
     if (this.disposed || url !== this.mascotUrl) return;
+    this.tools.cap.removeFromParent();
     this.free(this.actor);
     this.actor.clear();
     // Any file is brought to 1 unit tall, feet on the floor.
@@ -325,6 +373,7 @@ export class Player {
         this.parts[name] = { node: part, p: part.position.clone(), q: part.quaternion.clone(), s: part.scale.clone() };
     }
     this.offsets = {};
+    this.tools.wear(this.actor, this.parts.body, this.unit);
     this.actor.updateMatrixWorld(true);
   }
 
@@ -351,16 +400,19 @@ export class Player {
     }
     if (scene.mood !== this.mood) this.life.rest();
     this.mood = scene.mood;
+    const g = scene.gesture;
+    const before = this.frozen ?? this.decor;
+    // Good night: a room waits for the mascot to put its light out.
+    this.frozen = scene.waiting ? before : null;
     if (!present) {
       this.action = null;
       return;
     }
-    const g = scene.gesture;
     // Forgotten by the server, after a restart for example: let go.
     if (!g && this.action && [undefined, "turn"].includes(this.action.verdict)) this.action = null;
     if (g) {
       if (this.action?.id !== g.id && this.done !== g.id)
-        this.action = { id: g.id, type: g.type, step: "grab", t: 0, on: g.on, from: g.type === "crank" ? this.shutter.open : this.decor.light };
+        this.action = { id: g.id, type: g.type, step: "grab", t: 0, on: g.on, night: g.night, act: g.act, before, from: this.shutter.open, color: g.color && new Color().setRGB(...g.color.map((c) => c / 255), "srgb") };
       if (this.action?.id === g.id && g.step !== "grab") this.action.verdict = g.step;
     }
   }
@@ -373,17 +425,43 @@ export class Player {
     return this.action?.type === "crank";
   }
 
+  get station() {
+    return this.stations[this.action?.type];
+  }
+
   // Where the mascot must be to answer or to act.
   post() {
-    return this.cranking ? this.shutter.stand.clone() : this.home();
+    return this.station?.stand.clone() ?? this.home();
+  }
+
+  // The room as it is to be shown: what a gesture changes waits for that gesture.
+  get seen() {
+    const a = this.action;
+    const now = this.frozen ?? this.decor;
+    if (!a || a.clicked || a.type === "crank" || ["tug", "broken"].includes(a.step)) return now;
+    return { ...now, ...Object.fromEntries((CHANGES[a.type] ?? []).map((key) => [key, a.before[key]])) };
+  }
+
+  // What there is to enjoy in the room, when nothing is asked.
+  company() {
+    const { stove, tv, music } = this.furniture;
+    const { decor } = this;
+    const facing = (f) => Math.max(-1.3, Math.min(1.3, Math.atan2(f.at.x - f.stand.x, f.at.z - f.stand.z)));
+    const found = [];
+    if (decor.music?.playing) found.push({ at: music.stand, pose: "dance", facing: 0, weight: 9 });
+    if (decor.tv?.on) found.push({ at: tv.stand, pose: "gaze", facing: facing(tv), weight: 5 });
+    if (decor.stove?.fire > 50) found.push({ at: stove.stand, pose: "warm", facing: facing(stove), weight: 4 });
+    return found.filter(({ at }) => this.inPicture(at));
+  }
+
+  inPicture(at) {
+    const side = (x) => Math.abs(at.clone().add(V(x, 0.5, 0)).project(this.camera).x) < 1;
+    return side(-0.4) && side(0.4);
   }
 
   // Places of the room that this screen can show.
   spots() {
-    return this.places.filter(({ at }) => {
-      const side = (x) => Math.abs(at.clone().add(V(x, 0.5, 0)).project(this.camera).x) < 1;
-      return side(-0.4) && side(0.4) && at.distanceTo(this.place) > 0.3;
-    });
+    return this.places.filter(({ at }) => this.inPicture(at) && at.distanceTo(this.place) > 0.3);
   }
 
   // Direction of the window, seen from a place.
@@ -430,12 +508,17 @@ export class Player {
     this.moveCamera(dt);
     this.moveActor(dt);
     this.playAction(dt);
-    this.shutter.update(dt, this.decor.cover, this.cranking ? this.action : null);
+    const { seen } = this;
+    this.shutter.update(dt, seen.cover, this.cranking ? this.action : null);
+    for (const [key, thing] of Object.entries(this.furniture)) thing.update(dt, seen[key], thing === this.station);
     this.pose(dt);
+    this.tools.update(dt, this.tool(), this.mood === "sleep" || (this.action?.night && this.action.step !== "grab"));
+    this.playNotes(dt, seen);
+    this.sparks.update(dt);
     this.hangCord(dt);
     this.shutter.detach(this.cranking && this.action.step === "broken" ? this.held : null);
     this.outside.update(dt);
-    this.light(dt);
+    this.light(dt, seen);
     const { renderer } = this;
     renderer.clear();
     this.outside.draw(renderer, dt);
@@ -452,7 +535,7 @@ export class Player {
         if (bed && !this.walk && this.life.pose !== "sleep")
           this.go(bed.at, { then: () => (this.life.pose = "sleep") });
       } else if (this.busy && far && !(this.walk?.back && this.walk.to.distanceTo(this.post()) < 0.02)) {
-        this.go(this.post(), { speed: this.cranking ? HURRY : RUN });
+        this.go(this.post(), { speed: this.station ? HURRY : RUN });
         this.walk.back = true;
       } else if (!this.busy && !still()) this.life.update(dt);
     }
@@ -484,7 +567,10 @@ export class Player {
         }
       }
     } else if (this.cranking && this.holding) heading = -this.shutter.side * 0.5;
-    else if (!this.busy) heading = this.life.facing ?? 0;
+    else if (this.station && this.holding) {
+      const { at, stand } = this.station;
+      heading = Math.max(-0.8, Math.min(0.8, Math.atan2(at.x - stand.x, at.z - stand.z)));
+    } else if (!this.busy) heading = this.life.facing ?? 0;
     // Turn the short way round.
     const turn = Math.atan2(Math.sin(heading - this.actor.rotation.y), Math.cos(heading - this.actor.rotation.y));
     this.actor.rotation.y += turn * (1 - Math.exp(-11 * dt));
@@ -493,16 +579,28 @@ export class Player {
   playAction(dt) {
     const a = this.action;
     if (!a || this.walk) return;
+    // Nobody should miss it because the picture was still on its way.
+    if (a.step === "grab" && this.station && (this.view !== this.station || this.focus < 0.8)) return;
     a.t += dt;
     const next = (step) => Object.assign(a, { step, t: 0 });
     if (a.step === "grab" && a.t >= GRAB) {
       if (a.verdict === "pull") next("pull");
-      else if (a.verdict === "turn" || a.verdict === "done") next("turn");
+      else if (a.type === "crank" && (a.verdict === "turn" || a.verdict === "done")) next("turn");
+      else if (a.verdict === "done") next("act");
       else if (a.verdict === "fail") next("tug");
     } else if (a.step === "pull" && a.t >= PULL) {
       a.clicked = true; // the decor may light up now
       this.swing = 1;
       next("release");
+    } else if (a.step === "act") {
+      if (!a.clicked && a.t >= CLICK[a.type]) {
+        a.clicked = true;
+        this.effect(a);
+      }
+      if (a.t >= ACT[a.type]) next(a.night ? "rest" : "release");
+    } else if (a.step === "rest" && a.t >= 0.5) {
+      this.done = a.id;
+      this.action = null;
     } else if (a.step === "turn" && a.verdict === "done" && a.t >= TURN && this.shutter.arrived) next("release");
     else if (a.step === "release" && a.t >= RELEASE) next("happy");
     else if (a.step === "tug" && a.t >= 0.5) next("broken");
@@ -512,15 +610,76 @@ export class Player {
     }
   }
 
+  // The moment when the house obeys.
+  effect(a) {
+    const { stove, tv, music } = this.furniture;
+    const spread = (n, make) => Array.from({ length: n }, (_, i) => make((i / n) * Math.PI * 2, i));
+    if (a.type === "stove" && a.on) {
+      stove.stoke();
+      spread(7, (_, i) => this.sparks.emit("star", stove.door, { speed: V((i - 3) * 0.16, 0.5 + (i % 3) * 0.25, 0.35), color: "#ff9d3c", life: 0.9, size: 0.45, glow: 1 }));
+    } else if (a.type === "stove") spread(5, (_, i) => this.sparks.emit("puff", stove.door, { speed: V((i - 2) * 0.12, 0.45 + (i % 2) * 0.2, 0.25), color: "#b9aeb8", life: 1.5, size: 1.1, glow: 0 }));
+    else if (a.type === "remote") {
+      tv.blink();
+      spread(3, (_, i) => this.sparks.emit("star", tv.center, { speed: V((i - 1) * 0.5, 0.5, 0.4), color: "#9fe3f2", life: 0.7, size: 0.5, glow: 0.8 }));
+    } else if (a.type === "music") music.angle -= a.on ? 1.3 : -1.3;
+    else if (a.type === "scene" && !a.night)
+      spread(16, (angle, i) => this.sparks.emit("star", this.held ?? this.place, { speed: V(Math.cos(angle) * 1.1, 0.35 + Math.sin(angle) * 0.9, 0.3), color: ["#ffd166", "#ff8064", "#7fd6e0", "#ffffff"][i % 4], life: 1.3, size: 0.8, glow: 0.8 }));
+    else if (a.type === "scene") {
+      const from = this.place.clone().add(V(0, 0.45, 0.35));
+      const way = this.anchor.lamp.clone().sub(from);
+      spread(6, (_, i) => this.sparks.emit("puff", from.clone().addScaledVector(way, i * 0.1), { speed: way.clone().multiplyScalar(1.5), color: "#ffffff", life: 1, size: 0.8, glow: 0.1 }));
+    }
+  }
+
+  playNotes(dt, { music }) {
+    if (!music?.playing || still()) return;
+    this.note = (this.note ?? 0) - dt;
+    if (this.note > 0) return;
+    this.note = 0.55;
+    this.count = ((this.count ?? 0) + 1) % 4;
+    this.sparks.emit("note", this.furniture.music.top, { speed: V((this.count - 1.5) * 0.12, 0.42, 0.1), color: ["#ff6142", "#ffd166", "#fff3df", "#7fd6e0"][this.count], life: 2.2, size: 0.95 });
+  }
+
+  // What the mascot has in its hand.
+  tool() {
+    const a = this.action;
+    if (!a || this.walk || !this.actor.visible || !["grab", "act", "tug", "broken"].includes(a.step)) return null;
+    const hand = this.held;
+    const down = a.step === "broken" ? hand?.clone().add(V(0.15, -0.5, 0.3)) : null;
+    if (a.type === "paint") {
+      const sweep = a.step === "act" ? Math.sin(a.t * 11) * 0.24 : a.step === "tug" ? Math.sin(a.t * 25) * 0.06 : 0;
+      const aim = down ?? this.anchor.lamp.clone().add(V(sweep, 0.02 + Math.abs(sweep) * 0.2, 0.2));
+      return { name: "brush", hand, aim, color: a.step === "tug" || down ? new Color("#8d8496") : a.color };
+    }
+    if (a.type === "stove" && a.on && !a.clicked) {
+      if (a.step !== "act" || !hand) return { name: "log", hand };
+      const k = Math.min(1, a.t / CLICK.stove);
+      return { name: "log", hand: hand.clone().lerp(this.furniture.stove.door, k).add(V(0, Math.sin(k * Math.PI) * 0.22, 0)), spin: k * 5 };
+    }
+    if (a.type === "remote") return { name: "remote", hand, aim: down ?? this.furniture.tv.center };
+    if (a.type === "scene" && !a.night) return { name: "wand", hand, aim: down ?? hand?.clone().add(V(Math.sin(this.time * 9) * 0.35, 1, 0.3)) };
+    return null;
+  }
+
   get holding() {
-    return ["grab", "pull", "turn", "tug", "broken"].includes(this.action?.step);
+    return ["grab", "pull", "act", "turn", "tug", "broken"].includes(this.action?.step);
+  }
+
+  get gesturing() {
+    return ["grab", "act"].includes(this.action?.step);
   }
 
   poseName() {
     if (this.walk) return "walk";
     const step = this.action?.step;
     if (this.cranking && (step === "grab" || step === "turn")) return "crank";
-    if (step === "grab") return "reach";
+    if (this.gesturing) {
+      const { type, on, night } = this.action;
+      if (type === "stove") return on ? "carry" : "blow";
+      if (night) return step === "act" ? "blow" : "listen";
+      return { paint: "paint", remote: "point", scene: "cast" }[type] ?? "reach";
+    }
+    if (step === "rest") return "idle";
     if (step === "pull" || step === "tug") return "pull";
     if (step === "release" || step === "happy") return "happy";
     if (step === "broken") return "doubt";
@@ -563,30 +722,50 @@ export class Player {
     const cheer = name === "happy";
     const { mouth_smile: smile, mouth_open: open } = this.parts;
     if (open && smile) {
-      open.node.visible = talking || cheer;
+      open.node.visible = talking || cheer || name === "blow";
       smile.node.visible = !open.node.visible;
       open.node.scale.y = open.s.y * (voice !== null ? 0.35 + 0.8 * voice : cheer ? 1 : 0.45 + 0.55 * Math.abs(Math.sin(this.time * 9) * Math.sin(this.time * 5.3)));
     }
     this.reach(q, dt);
   }
 
+  // Where the hand goes, or null when it has nothing to do.
+  goal() {
+    const a = this.action;
+    if (!a || a.step === "broken") return null;
+    if (a.type === "crank") return this.shutter.knob();
+    if (CORDS.includes(a.type)) return this.cordEnd();
+    if (a.type === "music") return this.furniture.music.button.add(V(0, a.step === "tug" ? Math.sin(a.t * 25) * 0.03 : 0, 0));
+    const s = this.hand === "r" ? -1 : 1;
+    if (a.type === "paint") return this.place.clone().add(V(s * 0.38, 0.86 + Math.sin(this.time * 11) * 0.03, 0.32));
+    if (a.type === "scene") return a.night ? null : this.place.clone().add(V(s * 0.44 + Math.cos(this.time * 9) * 0.06, 0.92 + Math.sin(this.time * 9) * 0.07, 0.25));
+    if (a.type === "stove" && !a.on) return null;
+    const way = this.station.at.clone().sub(this.place).setY(0).normalize();
+    return this.place.clone().addScaledVector(way, 0.4).add(V(0, 0.52, 0.18));
+  }
+
   // Bring the hand to the cord or the crank. Without arms, the whole mascot jumps to it.
   reach(q, dt) {
-    this.grip = damp(this.grip ?? 0, this.holding ? 1 : 0, this.holding ? 22 : 12, dt);
+    if (CORDS.includes(this.action?.type) || this.action?.type === "paint" || this.action?.type === "scene") this.hand = this.anchor.cord.x >= this.anchor.mascot.x ? "l" : "r";
+    else if (this.station) this.hand = this.station.side < 0 ? "l" : "r";
+    const broken = this.action?.step === "broken";
+    let end = this.holding ? this.goal() : null;
+    const busy = this.holding && (end || broken);
+    this.grip = damp(this.grip ?? 0, busy ? 1 : 0, busy ? 22 : 12, dt);
     if (this.grip < 0.01) return;
-    const end = this.action?.step === "broken" ? null : this.cranking ? this.shutter.knob() : this.cordEnd();
     this.actor.updateMatrixWorld(true);
-    if (this.cranking) this.hand = this.shutter.side < 0 ? "l" : "r";
-    else if (this.action) this.hand = this.anchor.cord.x >= this.anchor.mascot.x ? "l" : "r";
     const side = this.hand;
     const arm = this.parts[`arm_${side}`];
     const hand = this.parts[`hand_${side}`];
     if (arm && hand) {
+      // Letting go: the arm comes back from where it was.
+      if (!busy) end = this.reached;
       const { node } = arm;
       // Broken: it shows what is left in its hand.
       const show = this.cranking ? V(0.32, 0.5, 0.5) : V(0.5, 0.42, 0.25);
       if (side === "r") show.x *= -1;
       const goal = end ?? this.actor.localToWorld(show);
+      this.reached = goal.clone();
       const local = node.parent.worldToLocal(goal.clone()).sub(node.position);
       const rest = hand.p.clone();
       q.setFromUnitVectors(rest.clone().normalize(), local.clone().normalize());
@@ -595,24 +774,29 @@ export class Player {
       node.scale.multiplyScalar(1 + (stretch - 1) * this.grip);
       node.updateWorldMatrix(true, true);
       this.held = hand.node.getWorldPosition(V());
-    } else if (this.parts.mouth && end) {
-      const mouth = this.parts.mouth.node.getWorldPosition(V());
-      const shift = end.clone().sub(mouth);
+      return;
+    }
+    // Nothing to touch with the tools: they are held in the mouth.
+    const touch = ["crank", "music", ...CORDS].includes(this.action?.type);
+    const mouth = this.parts.mouth?.node;
+    if (mouth && end && touch) {
+      const shift = end.clone().sub(mouth.getWorldPosition(V()));
       this.actor.position.lerp(this.actor.position.clone().add(shift).add(V(0, 0, -0.06)), this.grip);
       this.actor.updateMatrixWorld(true);
-      this.held = this.parts.mouth.node.getWorldPosition(V()).add(V(0, 0, 0.06));
-    } else if (this.parts.mouth) {
-      this.held = this.parts.mouth.node.getWorldPosition(V()).add(V(0, 0, 0.06));
-    } else this.held = end ?? this.held;
+    }
+    if (mouth) this.held = mouth.getWorldPosition(V()).add(V(0, 0, 0.06));
+    else this.held = end ?? this.held;
   }
 
   // Where the knob should be, before the hand moves it.
   cordEnd() {
-    const a = this.cranking ? null : this.action;
+    const a = CORDS.includes(this.action?.type) ? this.action : null;
     const rest = this.anchor.cord.clone().setY(this.anchor.mascot.y + 1.02);
     let down = 0;
     if (a?.step === "pull") down = Math.min(1, a.t / PULL) * 0.26;
     if (a?.step === "tug") down = Math.abs(Math.sin(a.t * 19)) * 0.2;
+    // Brighter as it comes down, softer as it goes up.
+    if (a?.step === "act") down = Math.sin(Math.min(1, a.t / ACT.dim) * Math.PI) * (a.on ? 0.24 : -0.2);
     return rest.add(V(0, -down, 0));
   }
 
@@ -620,7 +804,7 @@ export class Player {
     const top = this.anchor.cord;
     this.swing = damp(this.swing, 0, 2.2, dt);
     const sway = Math.sin(this.time * 9) * this.swing;
-    const mine = !this.cranking;
+    const mine = CORDS.includes(this.action?.type);
     const broken = mine && this.action?.step === "broken";
     let end = this.cordEnd().add(V(sway * 0.12, Math.abs(sway) * 0.05, 0));
     if (mine && this.holding && this.held && this.actor.visible) end.lerp(this.held, this.grip);
@@ -639,11 +823,15 @@ export class Player {
     this.knob.visible = true;
   }
 
-  light(dt) {
-    // While the cord is being pulled, the decor waits for the click.
-    const waiting = this.action && !this.cranking && !this.action.clicked && !["tug", "broken"].includes(this.action.step);
-    const on = waiting ? this.action.from : this.decor.light;
-    this.lit = damp(this.lit, on ? 1 : 0, 16, dt);
+  light(dt, { light, lamp }) {
+    // A dim lamp still shines; a brush or a hand on the cord changes it slowly.
+    const goal = light ? 0.22 + 0.78 * ((lamp?.level ?? 100) / 100) : 0;
+    const slow = ["dim", "paint"].includes(this.action?.type);
+    this.lit = damp(this.lit, goal, slow ? 4 : 16, dt);
+    const color = lamp?.color && new Color().setRGB(...lamp.color.map((c) => c / 255), "srgb");
+    // Off, a lamp has no color: it keeps the last one while it fades.
+    if (light) this.tint.lerp(color ?? warm, 1 - Math.exp(-(slow ? 4 : 16) * dt));
+    const { s: vivid } = this.tint.getHSL({});
     // The room follows the light of the day, and darkens a little under the clouds.
     const { dusk } = this.outside;
     const { grey } = this.outside.now;
@@ -657,12 +845,16 @@ export class Player {
     const flash = this.outside.flash * 0.6 * (1 - shade);
     this.sky.color.set("#ffffff").lerp(new Color("#dfe8f5"), grey).lerp(new Color("#5a6cc0"), dark);
     this.sky.intensity = mix(1.0, 0.6) * (0.55 + 0.45 * cover) * inside + lit * 0.45 + flash;
-    this.ambient.intensity = mix(0.25, 0.1) * inside + lit * 0.2;
+    // A colored lamp colors the whole room.
+    const paint = lit * Math.max(0, vivid - 0.4) * (this.tint.equals(warm) ? 0 : 1);
+    this.ambient.color.set("#ffffff").lerp(this.tint, Math.min(1, paint * 1.3));
+    this.ambient.intensity = mix(0.25, 0.1) * inside + lit * 0.2 + paint * 0.7;
     this.sun.color.set("#fff2dc").lerp(new Color("#e4ebf5"), grey * 0.8).lerp(new Color("#8fa4ff"), dark).lerp(new Color("#ff9d5c"), dusk * 0.75);
     this.sun.intensity = mix(1.7, 0.75) * cover * inside + lit * 0.45;
+    this.bulb.color.copy(this.tint);
     this.bulb.intensity = lit * 9;
     for (const m of this.glow ?? []) {
-      m.emissive.set("#ffd27a");
+      m.emissive.copy(this.tint).lerp(new Color("#ffffff"), 0.12);
       m.emissiveIntensity = lit * 2.6;
       m.color.set("#fff1c9").lerp(new Color("#8d8496"), 1 - lit);
     }

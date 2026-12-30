@@ -1,5 +1,6 @@
 // One screen: the 3D stage, the speech bubble, the text field and the settings.
 // Used by both the card and the full page.
+import { Debug } from "./debug.js";
 import { texts } from "./texts.js";
 import { Deaf, Ear, Speaker, voices } from "./voice.js";
 
@@ -60,6 +61,9 @@ select{width:100%;height:44px;border:0;border-radius:14px;padding:0 12px;backgro
 .stage:not(.compact) .call{max-width:calc(100% - 260px)}
 .panel{position:absolute;right:12px;top:68px;width:min(300px,calc(100% - 24px));max-height:calc(100% - 90px);overflow:auto;background:var(--paper);border-radius:20px;padding:18px;box-shadow:0 6px 0 #0002;display:grid;gap:8px}
 .panel h2{font-size:15px;margin:8px 0 2px}.panel h2:first-child{margin-top:0}
+.panel.debug{right:auto;left:12px;width:min(290px,calc(100% - 24px))}.panel.debug .choices{gap:6px}.panel.debug .choices button{height:38px;min-width:38px;padding:0 13px;font-size:14px}.panel.debug p{margin:0;font-size:14px}
+.panel .wide{width:100%;background:var(--warm);font-weight:700}
+@media(max-width:700px){.panel.debug{top:auto;bottom:12px;width:calc(100% - 24px);max-height:42%}}
 .choices{display:flex;flex-wrap:wrap;gap:8px}
 .choices button{padding:0 16px;background:#f1e2cb;font-weight:600}.choices button[aria-pressed=true]{background:var(--ink);color:#fff}
 .note{position:absolute;inset:0;display:grid;place-content:center;gap:16px;text-align:center;padding:24px;font-size:20px;font-weight:600}
@@ -97,6 +101,7 @@ export class Stage {
 
   setArea(areaId) {
     if (areaId === this.areaId && this.unsubscribe) return;
+    if (this.debug) this.toggleDebug();
     this.areaId = areaId;
     this.connect();
   }
@@ -134,12 +139,13 @@ export class Stage {
     this.showEars();
     this.callButton = el("button", { type: "button", className: "call", hidden: true, textContent: t.call, onclick: () => this.call() });
     this.panel = el("div", { className: "panel", hidden: true });
+    this.debugPanel = el("div", { className: "panel debug", hidden: true });
     this.bar = el("div", { className: "tools" });
     if (this.hass.user?.is_admin)
       this.bar.append(button(t.settings, ICONS.look, () => this.togglePanel()));
     this.bar.append(...this.tools);
     this.note = el("div", { className: "note", hidden: true });
-    this.box = el("div", { className: `stage${this.compact ? " compact" : ""}` }, this.canvas, this.bubble, this.callButton, this.form, this.bar, this.panel, this.note);
+    this.box = el("div", { className: `stage${this.compact ? " compact" : ""}` }, this.canvas, this.bubble, this.callButton, this.form, this.bar, this.panel, this.debugPanel, this.note);
     this.root.append(this.box);
     this.canvas.onclick = () => (this.here ? null : this.call());
     this.observer = new ResizeObserver(([entry]) => {
@@ -170,7 +176,7 @@ export class Stage {
       );
       if (turn === this.turn) {
         this.unsubscribe = unsubscribe;
-        if (this.wakeable) this.listen();
+        if (this.wakeable && !this.debug) this.listen();
       } else unsubscribe();
     } catch (err) {
       if (turn !== this.turn) return;
@@ -178,6 +184,46 @@ export class Stage {
       this.retry = setTimeout(() => this.connect(), 5000);
       console.error("home-mascotte", err);
     }
+  }
+
+  // Try everything on this screen, without any order to the house.
+  toggleDebug() {
+    this.debug?.stop();
+    this.debug = this.debug ? null : new Debug(this, this.decor[this.areaId] ?? {});
+    this.panel.hidden = true;
+    if (this.debug) {
+      // A request would reach the real devices.
+      this.deafen();
+      if (!this.here) this.call();
+      this.fillDebug();
+    } else if (this.wakeable) this.listen();
+    this.debugPanel.hidden = !this.debug;
+    this.refresh();
+  }
+
+  fillDebug() {
+    const { t, debug } = this;
+    const { scrollTop } = this.debugPanel;
+    this.debugPanel.replaceChildren(
+      el("button", { type: "button", className: "wide", textContent: t.quit, onclick: () => this.toggleDebug() }),
+      el("p", { textContent: t.debugging.note }),
+      ...debug.groups().flatMap(([title, items]) => [
+        ...(title ? [el("h2", { textContent: title })] : []),
+        el("div", { className: "choices" }, ...items.map(([name, onclick, pressed]) => {
+          const b = el("button", { type: "button", textContent: name, onclick });
+          if (pressed !== undefined) b.setAttribute("aria-pressed", pressed);
+          return b;
+        })),
+      ]),
+    );
+    this.debugPanel.scrollTop = scrollTop;
+  }
+
+  // The real voice, that only the server can make.
+  trySpeech() {
+    this.debug.mood("talk");
+    this.debug.after(6000, () => (this.debug.scene = this.debug.quiet()));
+    this.send("choose", { voice: this.house.voice, sample: this.t.sample }).catch((err) => console.error("home-mascotte", err));
   }
 
   disconnect() {
@@ -193,6 +239,8 @@ export class Stage {
   }
 
   destroy() {
+    this.debug?.stop();
+    this.debug = null;
     this.disconnect();
     this.hass?.connection.removeEventListener("ready", this.again);
     this.hass = null;
@@ -267,28 +315,32 @@ export class Stage {
 
   refresh() {
     if (!this.box || !this.house) return;
-    const { area, t, scene } = this;
+    const { area, t, debug } = this;
+    const scene = debug?.scene ?? this.scene;
+    const here = debug ? debug.here : this.here;
     this.note.hidden = Boolean(area);
-    this.form.hidden = !area || !this.showInput;
+    this.form.hidden = !area || !this.showInput || Boolean(debug);
     if (!area) {
       this.askArea();
       return;
     }
-    this.player?.setInset(this.showInput ? 64 : 0);
-    this.player?.setDecor(this.decor[this.areaId] ?? { light: false, night: false });
-    this.player?.setOutside(this.outside);
-    this.player?.play({ ...scene, side: this.side() }, this.here);
-    this.callButton.hidden = this.here;
-    const there = this.house.areas.find((a) => a.id === scene.area_id)?.name;
+    this.player?.setInset(debug ? (this.size?.width <= 700 ? this.size.height * 0.42 : 0) : this.showInput ? 64 : 0);
+    this.player?.setDecor(debug?.decor ?? this.decor[this.areaId] ?? { light: false, night: false });
+    this.player?.setOutside(debug?.outside ?? this.outside);
+    const waiting = Boolean(scene.gesture?.rooms?.includes(this.areaId));
+    this.player?.play({ ...scene, waiting, side: this.side() }, here);
+    this.callButton.hidden = this.here || Boolean(debug);
+    const there = this.house.areas.find((a) => a.id === this.scene.area_id)?.name;
     this.callButton.textContent = this.main ? (there ? t.where(there) : t.call) : t.second;
     this.callButton.disabled = !this.main;
-    this.speak(this.here ? scene.speech : null);
-    this.say(this.notice || (this.here ? this.caption() : ""));
+    this.speak(this.here ? this.scene.speech : null);
+    this.say(this.notice || (here ? this.caption(scene) : ""));
   }
 
-  caption() {
-    const { scene, t } = this;
-    if (scene.gesture?.step === "fail") return scene.gesture.type === "crank" ? t.stuck : t.failed;
+  caption(scene) {
+    const { t } = this;
+    if (scene.gesture?.step === "fail")
+      return { crank: t.stuck, dim: t.unlit, paint: t.unlit, stove: t.cold, music: t.mute, remote: t.dark, scene: t.error }[scene.gesture.type] ?? t.failed;
     if (scene.problem) return t[scene.problem] ?? t.error;
     if (scene.mood === "sleep") return "Zzz…";
     if (scene.mood === "listen" && this.hearing) return t.listening;
@@ -512,6 +564,8 @@ export class Stage {
         el("h2", { textContent: t.weather }),
         choices([{ id: "", name: t.auto }, ...house.weathers], house.weather, (weather) => choose({ weather })),
       );
+    if (area && !this.compact)
+      this.panel.append(el("h2", { textContent: t.debug }), el("div", { className: "choices" }, el("button", { type: "button", textContent: t.start, onclick: () => this.toggleDebug() })));
     if (this.onArea && house.areas.length)
       this.panel.append(el("h2", { textContent: t.room }), choices(house.areas, area?.id, (id) => this.onArea(id)));
   }
