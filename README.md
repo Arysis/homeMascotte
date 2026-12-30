@@ -2,13 +2,14 @@
 
 Une petite mascotte en 3D qui vit sur les écrans de la maison. On lui demande
 quelque chose, elle le fait : pour allumer la lumière, elle tire le fil de la lampe ;
-pour ouvrir les volets, elle tourne une manivelle.
+pour ouvrir les volets, elle tourne une manivelle ; pour chauffer, elle met une bûche
+dans le poêle.
 
 *English summary: a single 3D mascot that lives on your Home Assistant screens and
 acts out what Assist does. Code and [model guide](docs/MODELS.md) are in English.*
 
-Demandes à la voix ou par écrit, gestes pour les lampes et les volets, et une mascotte
-qui vit toute seule.
+Demandes à la voix ou par écrit, gestes pour les lampes, les volets, le chauffage, la
+musique, la télé et les scènes, et une mascotte qui vit toute seule.
 
 ## Installer
 
@@ -67,6 +68,35 @@ Il faut :
 Tant que l'oreille est allumée et la page visible, le son du micro va en continu à ton
 Home Assistant, qui y cherche le mot de réveil. Page cachée ou oreille éteinte, le micro est rendu.
 
+## Ce qu'elle sait faire
+
+| Tu dis | Elle joue |
+|---|---|
+| « Allume la lumière » | Elle tire le fil de la lampe |
+| « Mets la lampe en bleu » | Elle repeint la lampe, et la pièce prend la couleur |
+| « Règle la luminosité à 20 % » | Elle descend ou remonte le fil doucement |
+| « Ouvre les volets » | Elle tourne la manivelle |
+| « Règle la température à 21 degrés » | Elle met une bûche dans le poêle, ou souffle dessus pour baisser |
+| « Reprends la musique », « chanson suivante », « monte le volume » | Elle tourne le bouton de la radio, puis danse |
+| « Allume la télé » | Elle sort la télécommande |
+| « Bonne nuit », « active la scène… » | Un coup de baguette magique ; pour la nuit, elle fait le tour et éteint tout |
+
+- **Les appareils** doivent être exposés à Assist et rangés dans la pièce de l'écran. Le poêle,
+  la radio et la télé n'apparaissent que dans les pièces qui en ont. Le feu brûle quand le
+  chauffage chauffe vraiment, et l'écran de la télé s'allume avec la vraie.
+- **Une couleur** demande une ampoule qui en est capable. Un climatiseur qui ne fait que du
+  froid n'a pas de poêle.
+- **Bonne nuit** est une scène ou un script de Home Assistant, à créer dans Paramètres >
+  Automatisations et scènes, et à exposer à Assist. Si son nom parle de nuit, de dodo ou de
+  coucher, la mascotte met son bonnet, souffle la lumière, passe dans les autres pièces qui
+  ont un écran ouvert, puis revient dormir.
+
+## Mode débug
+
+Bouton palette > **Mode débug** : des boutons pour jouer chaque geste, humeur, météo et
+heure, ou tout à la suite. Rien n'est envoyé aux vrais appareils. « L'appareil ne répond
+pas » montre ce qu'elle fait quand ça rate. Réservé aux administrateurs, sur la page complète.
+
 ## Par la fenêtre
 
 La fenêtre du décor montre le vrai dehors : le soleil suit sa course du matin au soir, la
@@ -106,7 +136,7 @@ Home Assistant décide, les écrans jouent. L'intégration confie la demande à 
 guette la commande envoyée à la lampe, puis attend que la lampe ait vraiment changé
 avant de faire tirer le fil. Sans confirmation au bout de 3 secondes, le fil reste
 dans la main de la mascotte. Un volet est plus lent : elle attend sa réponse jusqu'à
-45 secondes. Un moteur qui ne répond jamais (radio à sens unique) est cru sur parole.
+45 secondes ; un radiateur, 20 secondes. Un moteur qui ne répond jamais (radio à sens unique) est cru sur parole.
 
 ## Développer
 

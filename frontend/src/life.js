@@ -29,6 +29,21 @@ export class Life {
     this.wait = between(2.5, 6);
   }
 
+  // One of its habits, on demand.
+  show(pose) {
+    const { player } = this;
+    const spot = { sit: "spot_sit", gaze: "spot_window" }[pose];
+    const at = player.places.find((s) => s.name === spot)?.at ?? (pose === "warm" ? player.furniture.stove.stand : player.home());
+    this.rest();
+    player.go(at, {
+      then: () => {
+        this.pose = pose;
+        this.facing = pose === "gaze" ? player.towardsWindow(at) : 0;
+        this.wait = 8;
+      },
+    });
+  }
+
   update(dt) {
     const { player } = this;
     this.wait -= dt;
@@ -44,6 +59,7 @@ export class Life {
       else if (kind === "window") options.push({ spot, pose: "gaze", time: between(5, 9), weight: 3, facing: player.towardsWindow(spot.at) });
       else if (kind !== "sleep") options.push({ spot, pose: null, time: between(2, 5), weight: 3 });
     }
+    for (const { at, pose, facing, weight } of player.company()) options.push({ spot: { at }, pose, facing, weight, time: between(6, 12) });
     const next = pick(options);
     const settle = () => {
       this.pose = next.pose ?? "idle";

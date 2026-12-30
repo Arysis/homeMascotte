@@ -14,8 +14,10 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import conversation
+from homeassistant.components.climate import DOMAIN as CLIMATE_DOMAIN
 from homeassistant.components.cover import ATTR_CURRENT_POSITION, DOMAIN as COVER_DOMAIN
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
+from homeassistant.components.media_player import DOMAIN as MEDIA_DOMAIN
 from homeassistant.components.weather import DOMAIN as WEATHER_DOMAIN
 from homeassistant.const import (
     ATTR_DOMAIN,
@@ -25,7 +27,6 @@ from homeassistant.const import (
     EVENT_CALL_SERVICE,
     EVENT_STATE_CHANGED,
     MATCH_ALL,
-    STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -42,7 +43,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
-from . import catalog, names, voice as voices
+from . import actions, catalog, names, voice as voices
 from .const import (
     CONFIRM_TIMEOUT,
     COVER_TIMEOUT,
@@ -50,6 +51,7 @@ from .const import (
     LOST_DELAY,
     SIGNAL_SCENE,
     SLEEP_AFTER,
+    TOUR_STEP,
     VERSION,
     WANDER_DELAY,
     WANDER_QUIET,
@@ -80,8 +82,10 @@ NOT_UNDERSTOOD = (
     intent.IntentResponseErrorCode.NO_INTENT_MATCH,
     intent.IntentResponseErrorCode.NO_VALID_TARGETS,
 )
-FOLLOWED = (LIGHT_DOMAIN, COVER_DOMAIN)
-EXPECTED = {"turn_on": STATE_ON, "turn_off": STATE_OFF}
+# What a room shows of the house.
+FOLLOWED = (LIGHT_DOMAIN, COVER_DOMAIN, CLIMATE_DOMAIN, MEDIA_DOMAIN)
+# Quick to answer: what the mascot does next waits for them.
+QUICK = ("cord", "dim", "paint")
 
 
 @dataclass(slots=True, eq=False)
@@ -94,14 +98,18 @@ class Screen:
 
 @dataclass(slots=True)
 class Gesture:
-    """The cord being pulled, or the crank being turned."""
+    """What the mascot is acting out: a cord, a crank, a brush, a remote..."""
 
     id: int
-    expected: str | int  # state of a light, or position of a cover
+    expected: Any  # what was asked, such as the position of a cover
     step: Step = Step.GRAB
     entities: set[str] = field(default_factory=set)
     type: str = "cord"
     on: bool = True
+    checks: dict[str, actions.Check] = field(default_factory=dict)
+    believe: bool = False
+    context: Context | None = None
+    more: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         """Return the gesture for the screens."""
@@ -110,6 +118,7 @@ class Gesture:
             "type": self.type,
             "step": self.step,
             "on": self.on,
+            **self.more,
         }
 
 
@@ -327,6 +336,7 @@ class Brain:
     async def async_ask(self, text: str, area_id: str | None, context: Context) -> str:
         """Pass a request on to Assist, as said from an area."""
         self._last_attention = monotonic()
+        self._stop_tour()
         device_id = None
         if area_id in self.areas:
             self._move(area_id, rush=True)
@@ -422,6 +432,7 @@ class Brain:
             nonlocal attentive
             attentive = True
             self._last_attention = monotonic()
+            self._stop_tour()
             self._move(area_id, rush=True)
             self._set_mood(Mood.LISTEN)
             on_event("listening")
@@ -532,6 +543,7 @@ class Brain:
         if area_id not in self.areas:
             raise ValueError(f"Unknown area {area_id}")
         self._last_attention = monotonic()
+        self._stop_tour()
         moved = self._move(area_id, rush=True)
         if self.mood is Mood.SLEEP:
             self._set_mood(Mood.IDLE)
@@ -632,6 +644,8 @@ class Brain:
                 # Done talking, but the shutter is still on its way.
                 self._set_mood(Mood.ACT)
                 return
+            if self._next_room():
+                return
             self.gesture = None
             self._set_mood(Mood.IDLE)
 
@@ -652,10 +666,10 @@ class Brain:
     def _suspended(self) -> bool:
         """Return whether a lamp has yet to confirm: that decides what follows.
 
-        A shutter takes much longer than a sentence, so it does not count.
+        A shutter or a radiator takes longer than a sentence, so it does not count.
         """
         return self._cancel_confirm is not None and not (
-            self.gesture and self.gesture.type == "crank"
+            self.gesture and self.gesture.type not in QUICK
         )
 
     def _talk_time(self) -> float:
@@ -729,7 +743,7 @@ class Brain:
             self._move(min(watched))
             self._send_scene()
 
-    # Lights and shutters
+    # What Assist does in the house
 
     def _asked_to_assist(self, event: Event) -> bool:
         """Tell a request made to Assist from an automation or a wall switch."""
@@ -740,33 +754,48 @@ class Brain:
 
     @callback
     def _on_service(self, event: Event) -> None:
-        """Grab the cord or the crank as soon as Assist acts."""
+        """Start the gesture as soon as Assist acts."""
         domain = event.data[ATTR_DOMAIN]
-        if domain not in (LIGHT_DOMAIN, COVER_DOMAIN, "homeassistant"):
-            return
-        if not self._asked_to_assist(event):
-            return
+        service = event.data[ATTR_SERVICE]
         data = event.data[ATTR_SERVICE_DATA]
-        targets = data.get(ATTR_ENTITY_ID) or []
-        if isinstance(targets, str):
-            targets = [targets]
+        if domain not in (COVER_DOMAIN, "homeassistant", *actions.READERS):
+            return
+        if not self._asked_to_assist(event) or self._is_part_of_scene(event.context):
+            return
         if domain == COVER_DOMAIN:
-            position = asked_position(event.data[ATTR_SERVICE], data)
+            targets = data.get(ATTR_ENTITY_ID) or []
+            if isinstance(targets, str):
+                targets = [targets]
+            position = asked_position(service, data)
             if position is not None:
                 self._grab_crank(targets, position)
             return
-        expected = EXPECTED.get(event.data[ATTR_SERVICE])
-        if expected is None:
+        action = actions.read(self.hass, domain, service, data)
+        if action is None:
             return
-        waiting = {
-            entity_id
-            for entity_id in targets
-            if entity_id.startswith(f"{LIGHT_DOMAIN}.")
-            and (state := self.hass.states.get(entity_id))
-            and state.state != expected
-        }
-        if waiting:
-            self._grab("cord", expected, waiting, expected == STATE_ON)
+        if action.more.get("night"):
+            action.more["rooms"] = sorted(self._watched_areas() - {self.area_id})
+        self._grab(
+            action.type,
+            action.expected,
+            set(action.checks),
+            action.on,
+            timeout=action.timeout,
+            checks=action.checks,
+            believe=action.believe,
+            context=event.context,
+            more=action.more,
+        )
+
+    def _is_part_of_scene(self, context: Context) -> bool:
+        """Tell a command sent by the scene being played: the scene says it all."""
+        gesture = self.gesture
+        return (
+            gesture is not None
+            and gesture.type == "scene"
+            and gesture.context is not None
+            and gesture.context.id in (context.id, context.parent_id)
+        )
 
     @callback
     def _grab_crank(self, targets: list[str], position: int) -> None:
@@ -801,11 +830,15 @@ class Brain:
     def _grab(
         self,
         kind: str,
-        expected: str | int,
+        expected: Any,
         waiting: set[str],
         on: bool,
         *,
         timeout: float = CONFIRM_TIMEOUT,
+        checks: dict[str, actions.Check] | None = None,
+        believe: bool = False,
+        context: Context | None = None,
+        more: dict[str, Any] | None = None,
     ) -> None:
         current = self.gesture
         if (
@@ -814,12 +847,21 @@ class Brain:
             and self._cancel_confirm
         ):
             current.entities |= waiting
+            current.checks |= checks or {}
             if timeout > CONFIRM_TIMEOUT:
                 self._confirm_within(timeout)
             return
         self._gesture_number += 1
         self.gesture = Gesture(
-            self._gesture_number, expected, entities=waiting, type=kind, on=on
+            self._gesture_number,
+            expected,
+            entities=waiting,
+            type=kind,
+            on=on,
+            checks=checks or {},
+            believe=believe,
+            context=context,
+            more=more or {},
         )
         self._confirm_within(timeout)
         self._set_mood(Mood.ACT, self.text)
@@ -835,8 +877,6 @@ class Brain:
         entity_id: str = event.data[ATTR_ENTITY_ID]
         if entity_id == SUN or entity_id.startswith(f"{WEATHER_DOMAIN}."):
             self._refresh_outside()
-        if entity_id != SUN and entity_id.split(".")[0] not in FOLLOWED:
-            return
         new = event.data["new_state"]
         gesture = self.gesture
         if (
@@ -849,12 +889,13 @@ class Brain:
         elif (
             gesture
             and gesture.step is Step.GRAB
-            and entity_id in gesture.entities
             and new
-            and new.state == gesture.expected
+            and (check := gesture.checks.get(entity_id))
+            and check(new)
         ):
-            self._succeed(Step.PULL)
-        self._refresh_decor()
+            self._succeed(Step.PULL if gesture.type == "cord" else Step.DONE)
+        if entity_id == SUN or entity_id.split(".")[0] in FOLLOWED:
+            self._refresh_decor()
 
     @callback
     def _succeed(self, step: Step) -> None:
@@ -910,13 +951,16 @@ class Brain:
                 self._succeed(Step.DONE)
                 self._refresh_decor()
                 return
+        elif gesture.believe:
+            self._succeed(Step.DONE)
+            return
         _LOGGER.debug("No confirmation from %s", gesture.entities)
         self._fail()
 
     @callback
     def _on_refused(self) -> None:
-        """Assist could not do it: no need to wait for the shutter."""
-        if self.gesture.type == "crank" and self.gesture.step is Step.GRAB:
+        """Assist could not do it: no need to wait for the device."""
+        if self.gesture.type != "cord" and self.gesture.step is Step.GRAB:
             self._cancel_timer("_cancel_confirm")
             self._fail()
 
@@ -925,6 +969,48 @@ class Brain:
         self.gesture.step = Step.FAIL
         self._set_mood(Mood.DOUBT)
         self._rest_after(5)
+
+    # Good night
+
+    @callback
+    def _next_room(self) -> bool:
+        """Go and put the light out in the next room, then sleep where it was asked."""
+        gesture = self.gesture
+        if (
+            not gesture
+            or not gesture.more.get("night")
+            or gesture.step is not Step.DONE
+        ):
+            return False
+        home = gesture.more.setdefault("home", self.area_id)
+        left = [a for a in gesture.more["rooms"] if a in self._watched_areas()]
+        if left:
+            self._gesture_number += 1
+            self.gesture = Gesture(
+                self._gesture_number,
+                gesture.expected,
+                step=Step.DONE,
+                type="scene",
+                on=False,
+                context=gesture.context,
+                more={**gesture.more, "rooms": left[1:]},
+            )
+            self._move(left[0], rush=True)
+            self._set_mood(Mood.ACT)
+            self._rest_after(TOUR_STEP)
+            return True
+        self.gesture = None
+        if home in self.areas:
+            self._move(home)
+        self._set_mood(Mood.SLEEP)
+        return True
+
+    @callback
+    def _stop_tour(self) -> None:
+        """Someone needs it: the night can wait."""
+        if self.gesture and self.gesture.type == "scene":
+            self._cancel_timer("_cancel_confirm")
+            self.gesture = None
 
     # Decor
 
@@ -954,21 +1040,28 @@ class Brain:
             self._members = members
         return self._members.get((domain, area_id), set())
 
+    def _states(self, domain: str, area_id: str) -> list[State]:
+        """Return the states of a domain in an area, always in the same order."""
+        found = map(self.hass.states.get, sorted(self._in_area(domain, area_id)))
+        return [state for state in found if state]
+
     def _read_decor(self) -> dict[str, dict[str, Any]]:
-        states = self.hass.states
-        night = states.is_state(SUN, "below_horizon")
-        return {
-            area_id: {
-                "light": any(
-                    states.is_state(entity_id, STATE_ON)
-                    for entity_id in self._in_area(LIGHT_DOMAIN, area_id)
-                ),
+        night = self.hass.states.is_state(SUN, "below_horizon")
+        decor = {}
+        for area_id in self.areas:
+            lights = self._states(LIGHT_DOMAIN, area_id)
+            music, tv = actions.players(self._states(MEDIA_DOMAIN, area_id))
+            decor[area_id] = {
+                "light": any(state.state == STATE_ON for state in lights),
+                "lamp": actions.lamp(lights),
                 "night": night,
-                # None when no shutter is known here: the window stays bare.
+                # None when there is no such thing here: the room stays as it is.
                 "cover": self._covers.picture(self._in_area(COVER_DOMAIN, area_id)),
+                "stove": actions.stove(self._states(CLIMATE_DOMAIN, area_id)),
+                "music": music,
+                "tv": tv,
             }
-            for area_id in self.areas
-        }
+        return decor
 
     def _read_outside(self) -> dict[str, Any]:
         """Return the real sun and weather of the house, for the windows."""
@@ -998,9 +1091,13 @@ class Brain:
     def _refresh_decor(self) -> None:
         decor = self._read_decor()
         if decor != self._decor:
+            before = self._decor.get(self.area_id or "", {})
             self._decor = decor
             self._broadcast({"type": "decor", "decor": decor})
             here = decor.get(self.area_id or "", {})
-            if self.mood is Mood.SLEEP and (here.get("light") or not here.get("night")):
+            # A nap in the day lasts until someone turns the light on.
+            lit = here.get("light") and not before.get("light")
+            dawn = before.get("night") and not here.get("night")
+            if self.mood is Mood.SLEEP and (lit or dawn):
                 self._last_attention = monotonic()
                 self._set_mood(Mood.IDLE)

@@ -3,7 +3,7 @@
 from enum import StrEnum
 
 DOMAIN = "home_mascotte"
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 
 URL_BASE = f"/{DOMAIN}"
 URL_USER = f"/{DOMAIN}_user"
@@ -15,6 +15,12 @@ SIGNAL_SCENE = f"{DOMAIN}_scene"
 CONFIRM_TIMEOUT = 3.0
 # A shutter may only speak once it has arrived, so it gets much longer.
 COVER_TIMEOUT = 45.0
+COLOR_TIMEOUT = 6.0
+MEDIA_TIMEOUT = 12.0
+CLIMATE_TIMEOUT = 20.0  # radiator valves sleep between two messages
+
+# "Good night": how long it stays in each room to put the light out.
+TOUR_STEP = 3.8
 
 # Its own life. All in seconds.
 WANDER_DELAY = (30.0, 90.0)
