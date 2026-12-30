@@ -402,6 +402,7 @@ export class Player {
     }
     if (scene.mood !== this.mood) this.life.rest();
     this.mood = scene.mood;
+    if (["idle", "listen"].includes(scene.mood)) this.bedtime = false;
     const g = scene.gesture;
     const before = this.frozen ?? this.decor;
     // Good night: a room waits for the mascot to put its light out.
@@ -514,7 +515,7 @@ export class Player {
     this.shutter.update(dt, seen.cover, this.cranking ? this.action : null);
     for (const [key, thing] of Object.entries(this.furniture)) thing.update(dt, seen[key], thing === this.station);
     this.pose(dt);
-    this.tools.update(dt, this.tool(), this.mood === "sleep" || (this.action?.night && this.action.step !== "grab"));
+    this.tools.update(dt, this.tool(), this.mood === "sleep" || this.bedtime);
     this.playNotes(dt, seen);
     this.sparks.update(dt);
     this.hangCord(dt);
@@ -597,6 +598,8 @@ export class Player {
     } else if (a.step === "act") {
       if (!a.clicked && a.t >= CLICK[a.type]) {
         a.clicked = true;
+        // Its nightcap stays on until it sleeps.
+        this.bedtime = Boolean(a.night);
         this.effect(a);
       }
       if (a.t >= ACT[a.type]) next(a.night ? "rest" : "release");
